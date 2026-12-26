@@ -9,8 +9,8 @@ const KINDS = ['audio', 'video'];
  * 訊號都帶著輪次（e），而且每次都送完整內容；掉了、重複或亂序都沒關係。
  */
 export class Calls {
-  constructor({ me, signal, onStream }) {
-    Object.assign(this, { me, onStream });
+  constructor({ me, signal, onStream, onLost = () => {} }) {
+    Object.assign(this, { me, onStream, onLost });
     this.peers = new Map();
     this.local = new MediaStream();
     this.want = new Set();
@@ -94,6 +94,7 @@ export class Calls {
       : { video: { width: { ideal: 320 }, height: { ideal: 320 }, frameRate: { ideal: 15, max: 20 }, facingMode: 'user' } });
     const track = got.getTracks()[0];
     this.local.addTrack(track);
+    track.onended = () => { this.local.removeTrack(track); this.#refresh(); this.onLost(); }; // 來電、拔掉耳機、系統收回權限
     this.#refresh();
     for (const id of this.want) if (!this.peers.has(id)) this.#check(id);
   }

@@ -12,6 +12,7 @@ b, strong, h1, h2 { font-weight: 400; }
 i, em, u { font-style: normal; text-decoration: none; }
 svg { width: 1.7em; height: 1.7em; display: inline-block; vertical-align: middle; flex: none; }
 button { font: inherit; color: inherit; border: 0; background: none; padding: 0; cursor: pointer; }
+input { user-select: text; -webkit-user-select: text; } /* iPhone 會跟著 body 變成不能打字 */
 button:focus-visible, input:focus-visible { outline: 4px solid #fff; outline-offset: 2px; }
 
 /* 按鈕：厚墨線、底下一道深色厚度，按下去會沉 */
@@ -48,7 +49,7 @@ button:disabled { opacity: .55; cursor: default; }
 .picker { display: flex; align-items: center; gap: .9em; margin-top: auto; }
 .hero { width: 7.6em; height: 7.6em; border-radius: 50%; border: var(--line); border-width: 4px; background: var(--c); overflow: hidden; box-shadow: inset 0 0 0 .4em #fff8, 0 6px 0 var(--ink); }
 .hero img { width: 100%; height: 100%; object-fit: cover; }
-#name { width: 10.5em; text-align: center; font: inherit; font-size: 1.2em; color: var(--ink); padding: .5em; border: var(--line); border-radius: 1em; background: #fff; }
+#name { width: 10.5em; text-align: center; font: inherit; font-size: max(16px, 1.2em); color: var(--ink); padding: .5em; border: var(--line); border-radius: 1em; background: #fff; }
 #name::placeholder { color: #7d7290; }
 .waiting { margin: auto; text-align: center; background: var(--paper); border: var(--line); border-radius: 2em; padding: 1.2em 2.2em; display: grid; justify-items: center; gap: .4em; font-size: 1.2em; box-shadow: 0 6px 0 var(--ink); }
 .waiting img { width: 6em; }
@@ -152,8 +153,10 @@ button:disabled { opacity: .55; cursor: default; }
 .nm svg { width: 1.25em; height: 1.25em; } .nm .crown svg { width: 1.7em; height: 1.7em; margin: -.5em 0 -.2em -.2em; }
 .tag.me .nm { background: #fff; } .tag.off { opacity: .55; }
 .kick { color: #c8322a; margin-left: .2em; }
-.tag video { width: 5.2em; height: 5.2em; border-radius: 50%; object-fit: cover; border: 4px solid var(--c); box-shadow: 0 0 0 3px var(--ink); background: #333; display: none; margin-bottom: .2em; }
-.tag.live video { display: block; } .tag.me video { transform: scaleX(-1); }
+.tag video { width: 5.2em; height: 5.2em; border-radius: 50%; object-fit: cover; border: 4px solid var(--c); box-shadow: 0 0 0 3px var(--ink); background: #333; margin-bottom: .2em; }
+.tag:not(.live) video { position: absolute; width: 1px; height: 1px; opacity: 0; border: 0; box-shadow: none; } /* 只開麥克風也要出聲，不能 display: none */
+.talk { background: #fff; border: var(--line); border-radius: 1.1em; padding: .2em .7em; margin-bottom: .35em; width: max-content; max-width: min(12em, 60vw); overflow-wrap: anywhere; text-align: center; animation: pop .25s cubic-bezier(.3, 1.8, .5, 1); } .talk:empty { display: none; }
+.tag.me video { transform: scaleX(-1); }
 .mark:not(:empty) { position: absolute; right: -.9em; top: -1em; } .mark svg, .mark img { width: 2em; height: 2em; object-fit: contain; }
 .vote svg { width: 3em; height: 3em; animation: pop .4s cubic-bezier(.3, 1.8, .5, 1); }
 .tag.pickable .nm { box-shadow: 0 0 0 4px var(--gold); animation: now .6s ease-in-out infinite alternate; }
@@ -181,8 +184,17 @@ button:disabled { opacity: .55; cursor: default; }
 .dots { display: flex; gap: .35em; margin: 0 .6em; } .dots i { width: .7em; height: .7em; border-radius: 50%; border: 2px solid var(--ink); } .dots .on { background: var(--go); }
 .log h2 { display: flex; align-items: center; gap: .4em; } .log h2 img { height: 2.4em; } .score { font-size: 1.4em; display: flex; align-items: center; gap: .3em; } .try { border: 2.5px dashed #b9a27a; border-radius: 1.2em; padding: .5em .6em; margin-top: .6em; display: grid; gap: .3em; } .try.ok { border: var(--line); background: #eaffe6; } .votes { display: flex; align-items: center; gap: .2em; flex-wrap: wrap; }
 
+/* 說話 */
+.chat { display: grid; grid-template-columns: minmax(0, 1fr); gap: .7em; padding-top: 2em; }
+.lines { height: min(11em, 26vh); overflow: auto; display: grid; align-content: start; gap: .35em; user-select: text; -webkit-user-select: text; } .lines:empty { display: none; }
+.lines p { display: flex; gap: .4em; align-items: start; overflow-wrap: anywhere; min-width: 0; } .lines p b { color: #7a5b2e; flex: none; } .lines p span { min-width: 0; }
+.chat .send { display: flex; gap: .5em; } .chat input { flex: 1; min-width: 0; font: inherit; font-size: max(16px, 1.05em); color: var(--ink); border: var(--line); border-radius: 1em; padding: .4em .7em; background: #fff; }
+.faces { display: flex; justify-content: space-between; gap: .3em; } .faces .chip { width: 3.3em; height: 3.3em; } .faces svg { width: 2.4em; height: 2.4em; }
+
 #say { position: fixed; left: 50%; top: calc(var(--t) + 7em); translate: -50% 0; background: var(--paper); border: var(--line); border-radius: 2em; padding: .4em 1.2em; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 20; max-width: 92vw; overflow-wrap: anywhere; } #say.on { opacity: 1; }
-.offline::after { content: '連線中…'; position: fixed; left: 50%; top: 40%; translate: -50% 0; background: var(--ink); color: #fff; border-radius: 2em; padding: .5em 1.4em; z-index: 20; }
+.nohost:not(.offline)::after { content: '等房主回來…'; }
+.offline::after { content: '連線中…'; }
+.offline::after, .nohost::after { position: fixed; left: 50%; top: 40%; translate: -50% 0; background: var(--ink); color: #fff; border-radius: 2em; padding: .5em 1.4em; z-index: 20; }
 #load { position: fixed; inset: 0; background: #8fd2ff; display: grid; place-content: center; justify-items: center; gap: 1em; z-index: 30; transition: opacity .6s; } #load.done { opacity: 0; pointer-events: none; } #load img { width: 11em; animation: bob .7s ease-in-out infinite alternate; } #load i { width: 9em; height: 1em; border: var(--line); border-radius: 1em; background: repeating-linear-gradient(90deg, var(--gold) 0 1em, var(--go) 1em 2em); animation: slide 1s linear infinite; }
 @keyframes slide { to { background-position: 2em 0; } }
 

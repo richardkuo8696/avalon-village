@@ -162,3 +162,18 @@ test('電腦玩家能把每種人數都玩到結束，而且雙方都有機會�
   console.log('電腦對戰勝場', wins);
   assert.ok(wins.good > 200 && wins.evil > 200);
 });
+
+test('每種人數配每種角色組合：人數、陣營都對，發牌不多不少', () => {
+  const keys = ['percival', 'morgana', 'mordred', 'oberon', 'lady', 'lastHope'];
+  for (let n = 5; n <= 10; n++) for (let m = 0; m < 64; m++) {
+    const o = Object.fromEntries(keys.map((k, i) => [k, !!(m >> i & 1)]));
+    const list = buildRoles(n, o);
+    assert.equal(list.length, n);
+    assert.equal(list.filter((r) => !isGood(r)).length, EVIL_COUNT[n]);
+    for (const r of ['merlin', 'assassin']) assert.equal(list.filter((x) => x === r).length, 1);
+    assert.equal(list.includes('percival'), o.percival);
+    for (const r of ['morgana', 'mordred', 'oberon']) if (!o[r]) assert.ok(!list.includes(r));
+    const s = createGame(Array.from({ length: n }, (_, i) => 'p' + i), o);
+    assert.deepEqual(Object.values(s.roles).sort(), [...list].sort());
+  }
+});

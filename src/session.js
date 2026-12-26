@@ -35,6 +35,7 @@ export class Session {
     this.onStatus = () => {};
     this.onEmote = () => {};
     this.onSignal = () => {};
+    this.onChat = () => {};
   }
 
   static wasHost(code) { return !!recall(code)?.host; }
@@ -74,7 +75,7 @@ export class Session {
     this.#hello();
   }
 
-  #hello() { this.net.room({ t: 'hi', pk: this.rec.keys.pub, host: !!this.asHost, need: !this.hostId, name: this.name, avatar: this.avatar }); }
+  #hello() { this.net.room({ t: 'hi', pk: this.rec.keys.pub, host: !!this.asHost, need: !this.hostId, name: this.name, avatar: this.avatar, fresh: !this.state }); }
 
   #owned() {
     const own = store.get('avl-own:' + this.id);
@@ -117,6 +118,7 @@ export class Session {
         if (first || !this.state) this.#hello();
       }
     } else if (m.t === 'emote') this.onEmote(from, m);
+    else if (m.t === 'chat') this.onChat(from, m.x);
     else if (m.t === 'sig' && m.to === this.id) this.onSignal(from, m.d);
   }
 
@@ -154,6 +156,7 @@ export class Session {
   #flush() { if (this.hostId && !this.host && this.queue.length) this.net.private(this.hostId, { t: 'acts', q: this.queue }); }
 
   emote(e, to = null) { this.net.room({ t: 'emote', e, to }); }
+  chat(x) { this.net.room({ t: 'chat', x }); }
   signal(to, d) { this.net.room({ t: 'sig', to, d }); }
 
   close() {

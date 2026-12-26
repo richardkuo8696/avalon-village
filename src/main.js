@@ -3,6 +3,7 @@ import { World, PLACES } from './world.js';
 import { AVATARS, CAST } from './cast.js';
 import { Session } from './session.js';
 import { Calls } from './rtc.js';
+import { clip } from './clip.js';
 import { randomId } from './net.js';
 import { isGood, EVIL_COUNT, MIN_PLAYERS, MAX_PLAYERS, buildRoles, failsNeeded, TEAM_SIZE } from './engine.js';
 import { icon } from './icons.js';
@@ -59,7 +60,7 @@ function home() {
       <div class="hero" style="--c:${AVATARS[me.avatar].color}">${img('a' + me.avatar)}</div>
       ${btn('avatar', icon.right, 'round', '下一個', 'data-d="1"')}
     </div>
-    <input id="name" maxlength="8" placeholder="你的名字" aria-label="你的名字" value="${esc(me.name)}" autocomplete="off" enterkeyhint="done">
+    <input id="name" maxlength="24" placeholder="你的名字" aria-label="你的名字" value="${esc(me.name)}" autocomplete="off" enterkeyhint="done">
     ${joining ? btn('enter', `${icon.play}<b>進村</b>`, 'big go') : `
       ${btn('create', `${icon.house}<b>開房間</b>`, 'big go')}
       ${btn('solo', `${icon.robot}<b>自己練習</b>`, 'big calm')}`}
@@ -67,7 +68,7 @@ function home() {
 }
 
 async function enter(asHost, solo = false) {
-  me.name = $('name').value.trim() || '村民';
+  me.name = clip($('name').value, 8) || '村民';
   local.set('avl-me', me);
   room ??= randomId(8);
   ui.innerHTML = `<div class="waiting">${img('a' + me.avatar, 'bob')}<b>進村中</b></div>`;
@@ -76,11 +77,12 @@ async function enter(asHost, solo = false) {
   session.solo = solo;
   session.onStatus = (ok) => {
     const stop = { full: '房間滿了', kicked: '房主請你離開了', moved: '在別的分頁打開了' }[ok];
-    if (stop) { paint(`<div class="waiting">${img('a' + me.avatar)}<b>${stop}</b></div>`); if (ok !== 'full') { calls?.close(); S = V = null; tagBox.replaceChildren(); tags.clear(); } return; }
+    if (stop) { session.over = true; document.body.classList.remove('nohost', 'offline'); paint(`<div class="waiting">${img('a' + me.avatar)}<b>${stop}</b></div>`); if (ok !== 'full') { calls?.close(); S = V = null; tagBox.replaceChildren(); tags.clear(); } return; }
     online = ok;
     document.body.classList.toggle('offline', !ok && !session.solo);
   };
   session.onState = onState;
+  session.onChat = (from, x) => heard(from, x);
   session.onEmote = (from, m) => showEmote(from, m.e, m.to);
   session.onSignal = (from, d) => calls?.signalIn(from, d);
   await session.open();
@@ -88,7 +90,9 @@ async function enter(asHost, solo = false) {
     me: session.id,
     signal: (to, d) => session.signal(to, d),
     onStream: (id, s) => { if (s) streams.set(id, s); else streams.delete(id); syncTags(true); },
+    onLost: () => { toast('麥克風或鏡頭停了，再按一次就好'); syncTags(true); render(); },
   });
+  if (!asHost && !solo && !session.host) setInterval(() => document.body.classList.toggle('nohost', !!S && !session.over && Date.now() - session.lastState > 13000), 2000);
   if (S) { refreshCalls(); render(); }
   keepAwake();
   if (solo) for (let i = 0; i < 4; i++) act({ type: 'bot' });
@@ -120,7 +124,8 @@ function onState(p) {
   shown = { step: V?.step ?? -1, phase: V?.phase ?? 'lobby', round: S.round, board: !fresh && prev.board };
   if (fresh && prev.phase !== null && !V && prev.phase !== 'lobby') { world.endFinale(); onState.sig = ''; lastJson = ''; return onState(p); }
   render();
-  if (fresh && !sheet.querySelector('.guide, .menu')) close();
+  if (fresh && !sheet.querySelector('.guide, .menu') && !$('line')?.value) close();
+  if (!V && amHost() && sheet.querySelector('.setup')) setupSheet(); // 有人進出，人數變了
   if (fresh) stage(prev);
   world.setChosen(V && ['team', 'vote', 'voteResult', 'quest'].includes(V.phase) ? V.team : []);
 }
@@ -286,7 +291,7 @@ function render() {
 const mediaButtons = () => `<div class="media">
     ${btn('mic', calls?.mic ? icon.mic : icon.micOff, `round ${calls?.mic ? 'on' : ''}`, '麥克風')}
     ${btn('cam', calls?.cam ? icon.cam : icon.camOff, `round ${calls?.cam ? 'on' : ''}`, '鏡頭')}
-    ${btn('emotes', icon.smile, 'round', '表情')}
+    ${btn('emotes', icon.chat, 'round', '說話')}
   </div>`;
 const menuButton = () => `<div class="corner">${btn('menu', icon.menu, 'round', '選單')}</div>`;
 
@@ -455,7 +460,7 @@ function syncTags(mediaChanged) {
       const el = document.createElement('button');
       el.className = 'tag';
       el.dataset.id = id;
-      el.innerHTML = '<video playsinline autoplay></video><span class="vote"></span><span class="nm"></span><span class="mark"></span>';
+      el.innerHTML = '<span class="talk"></span><video playsinline autoplay></video><span class="vote"></span><span class="nm"></span><span class="mark"></span>';
       tagBox.append(el);
       t = { el, video: el.querySelector('video'), html: '' };
       tags.set(id, t);
@@ -487,6 +492,7 @@ function syncTags(mediaChanged) {
       if (s && t.video.srcObject !== s) t.video.srcObject = s;
       if (!s) t.video.srcObject = null;
       if (s) t.video.play().catch(() => {});
+      measure(t);
     }
   }
   for (const [id, a] of extra) if (ids.includes(id) || !streams.has(id)) { a.srcObject = null; extra.delete(id); }
@@ -496,14 +502,20 @@ function syncTags(mediaChanged) {
     if (a.srcObject !== s) { a.srcObject = s; a.play().catch(() => {}); }
   }
 }
+/** 有視訊或泡泡的名牌比較大，要整個留在畫面裡。 */
+function measure(t) {
+  const big = t.el.classList.contains('live') || t.talking;
+  t.tall = big ? t.el.offsetHeight + 4 : 0;
+  t.half = t.talking ? Math.max(34, t.el.offsetWidth / 2 + 4) : 34;
+}
 const spot = {};
 world.onFrame = () => {
   for (const [id, t] of tags) {
     const ok = world.headAt(id, spot) && !document.body.classList.contains('board-open');
     const vis = ok && spot.x > -40 && spot.x < world.w + 40 && spot.y > 0 && spot.y < world.h;
     if (vis) {
-      const x = Math.min(world.w - 34, Math.max(34, spot.x)).toFixed(1);
-      const tr = `translate(${x}px,${spot.y.toFixed(1)}px) translate(-50%,-100%)`;
+      const x = Math.min(world.w - (t.half ?? 34), Math.max(t.half ?? 34, spot.x)).toFixed(1);
+      const tr = `translate(${x}px,${Math.max(spot.y, t.tall ?? 0).toFixed(1)}px) translate(-50%,-100%)`;
       if (tr !== t.tr) { t.tr = tr; t.el.style.transform = tr; t.el.style.zIndex = Math.round(1000 - spot.z * 900); }
     }
     if (vis !== t.vis) { t.vis = vis; t.el.style.visibility = vis ? 'visible' : 'hidden'; }
@@ -548,6 +560,11 @@ function confirmPick(id, text, yes) {
   confirmPick.yes = yes;
 }
 
+function askSure(text, yes) {
+  open(`<div class="center"><h2>${text}</h2><div class="row">${btn('close', `${icon.close}<b>不要</b>`, 'big calm')}${btn('sure', `${icon.check}<b>對！</b>`, 'big go')}</div></div>`);
+  confirmPick.yes = yes;
+}
+
 const MARKS = ['sun', 'moon', 'merlin', 'assassin'];
 const markPic = (m) => (icon[m] ? icon[m] : img('f-' + m));
 function markSheet(id) {
@@ -561,15 +578,21 @@ function wardrobe() {
   open(`<div class="grid">${AVATARS.map((a, i) => btn('wear', `<span class="face" style="--c:${a.color}">${img('a' + i)}</span>`, P(myId()).avatar === i ? 'on' : '', `造型 ${i + 1}`, `data-i="${i}" ${used.has(i) ? 'disabled' : ''}`)).join('')}</div>`);
 }
 
+/** LINE 內建的瀏覽器常常不給用麥克風；這個參數會讓 LINE 改用手機的瀏覽器打開。 */
+function inviteUrl() {
+  const u = new URL(location.href);
+  u.searchParams.set('openExternalBrowser', '1');
+  return u.href;
+}
 function inviteSheet() {
-  const url = location.href;
+  const url = inviteUrl();
   const qr = qrcode(0, 'M');
   qr.addData(url);
   qr.make();
   open(`<div class="center"><div class="qr">${qr.createSvgTag({ cellSize: 6, margin: 2, scalable: true })}</div><p>掃一下，或傳連結給朋友</p>${btn('copy', `${icon.share}<b>傳連結</b>`, 'big go')}</div>`);
 }
 async function shareLink() {
-  const url = location.href;
+  const url = inviteUrl();
   try {
     if (navigator.share && world.mobile) return await navigator.share({ title: '阿瓦隆', text: '來玩阿瓦隆！', url });
     await navigator.clipboard.writeText(url);
@@ -587,7 +610,7 @@ function setupSheet() {
   const evilOn = ['morgana', 'mordred', 'oberon'].filter((r) => o[r]).length;
   open(`<div class="setup"><h2>${n} 人這樣玩</h2>
     <div class="cast">${uniq.map((r) => { const c = roles.filter((x) => x === r).length; return `<span class="${isGood(r) ? 'good' : 'evil'}">${img('f-' + r)}<b>${ROLE[r].name}</b>${c > 1 ? `<i>×${c}</i>` : ''}</span>`; }).join('')}</div>
-    <div class="opts">${OPT.map(([k, r]) => btn('opt', `${img('f-' + r)}<b>${ROLE[r].name}</b><i class="sw"></i>`, `opt ${o[k] ? 'on' : ''}`, '', `data-k="${k}" aria-pressed="${o[k]}" ${!o[k] && !isGood(r) && evilOn >= slotsLeft ? 'disabled' : ''}`)).join('')}
+    <div class="opts">${OPT.map(([k, r]) => btn('opt', `${img('f-' + r)}<b>${ROLE[r].name}</b><i class="sw"></i>`, `opt ${roles.includes(r) ? 'on' : ''}`, '', `data-k="${k}" aria-pressed="${roles.includes(r)}" ${!roles.includes(r) && !isGood(r) && evilOn >= slotsLeft ? 'disabled' : ''}`)).join('')}
       ${btn('opt', `${icon.lady}<b>湖中女神</b><i class="sw"></i>`, `opt ${o.lady ? 'on' : ''}`, '', `data-k="lady" aria-pressed="${o.lady}"`)}
       ${btn('opt', `${icon.target}<b>抓到刺客就逆轉</b><i class="sw"></i>`, `opt ${o.lastHope ? 'on' : ''}`, '', `data-k="lastHope" aria-pressed="${o.lastHope}"`)}
     </div></div>`, 'wide');
@@ -625,8 +648,37 @@ function logSheet(i) {
       <div class="votes">${icon.yes}${V.order.filter((id) => h.votes[id]).map((id) => face(id, 'xxs')).join('')}</div><div class="votes">${icon.no}${V.order.filter((id) => !h.votes[id]).map((id) => face(id, 'xxs')).join('')}</div></div>`).join('')}</div>`, 'wide');
 }
 
+const lines = []; // 最近說過的話
+const lineRows = () => lines.map((l) => `<p>${face(l.id, 'xxs')}<b>${esc(l.name)}</b><span>${esc(l.x)}</span></p>`).join('');
 function emoteSheet() {
-  open(`<div class="grid five">${['heart', 'laugh', 'think', 'cry', 'angry'].map((e) => btn('emote', icon[e], 'chip', e, `data-e="${e}"`)).join('')}</div>`);
+  open(`<div class="chat"><div class="lines">${lineRows()}</div>
+    <div class="send"><input id="line" maxlength="60" placeholder="說句話" aria-label="說句話" autocomplete="off" enterkeyhint="send">${btn('send', icon.play, 'round go', '送出')}</div>
+    <div class="faces">${['heart', 'laugh', 'think', 'cry', 'angry'].map((e) => btn('emote', icon[e], 'chip', { heart: '愛心', laugh: '大笑', think: '想一想', cry: '哭', angry: '生氣' }[e], `data-e="${e}"`)).join('')}</div></div>`);
+  sheet.querySelector('.lines').scrollTop = 1e6;
+  if (!world.mobile) $('line').focus();
+}
+function say() {
+  const x = clip($('line')?.value, 40);
+  if (!x) return;
+  $('line').value = '';
+  session.chat(x);
+  heard(myId(), x);
+}
+function heard(id, raw) {
+  const x = clip(raw, 40);
+  if (!x || !S?.players.some((p) => p.id === id)) return;
+  lines.push({ id, name: P(id).name, x });
+  if (lines.length > 40) lines.shift();
+  const box = sheet.querySelector('.lines');
+  if (box) { box.innerHTML = lineRows(); box.scrollTop = 1e6; }
+  if (id !== myId()) sfx('pop');
+  const t = tags.get(id);
+  if (!t?.vis) { if (id !== myId()) toast(`${P(id).name}：${x}`); return; }
+  t.el.querySelector('.talk').textContent = x;
+  t.talking = true;
+  measure(t);
+  clearTimeout(t.hush);
+  t.hush = setTimeout(() => { t.el.querySelector('.talk').textContent = ''; t.talking = false; measure(t); }, 4000 + x.length * 160);
 }
 const MOVES = { heart: 'Cheer', laugh: 'Jump_Full_Short', think: 'Interact', cry: 'Hit_A', angry: 'Unarmed_Idle' };
 function showEmote(from, e, to) {
@@ -654,7 +706,8 @@ async function media(kind) {
   try {
     await calls.toggle(kind);
   } catch (e) {
-    toast(e.name === 'NotAllowedError' ? '請在瀏覽器允許使用' : '找不到裝置');
+    const what = kind === 'audio' ? '麥克風' : '鏡頭';
+    toast(!navigator.mediaDevices ? '請改用 Chrome 或 Safari 打開' : { NotAllowedError: `請允許瀏覽器使用${what}`, NotFoundError: `這台裝置沒有${what}`, NotReadableError: `${what}正被別的程式使用` }[e.name] ?? `${what}打不開，再試一次`);
   }
   syncTags(true);
   render();
@@ -670,14 +723,15 @@ const does = {
   close, menu: menuSheet, setup: setupSheet, invite: inviteSheet, copy: shareLink, emotes: emoteSheet,
   bot: () => act({ type: 'bot' }),
   start: () => { close(); act({ type: 'start' }); },
-  again: () => { close(); act({ type: 'again' }); },
+  again: () => { if (V && V.phase !== 'end') return askSure('這局不玩了，重新開始？', () => act({ type: 'again' })); close(); act({ type: 'again' }); },
+  send: say,
   nudge: () => { close(); act({ type: 'nudge' }); },
   tell: () => speak(ROLE[V.role].say),
   opt: (d) => { act({ type: 'options', options: { [d.k]: !S.options[d.k] } }); setupSheet(); },
-  wear: (d) => { act({ type: 'avatar', avatar: +d.i }); me.avatar = +d.i; local.set('avl-me', me); close(); },
+  wear: (d) => { act({ type: 'avatar', avatar: +d.i }); me.avatar = session.avatar = +d.i; local.set('avl-me', me); close(); },
   pref: (d) => { setPref(d.k, !sound[d.k]); menuSheet(); },
   eco: () => { const v = !local.get('avl-eco', false); local.set('avl-eco', v); world.setEco(v); menuSheet(); },
-  leave: () => { session.close(); calls.close(); history.replaceState(null, '', location.pathname + location.search); setTimeout(() => location.reload(), 350); },
+  leave: () => askSure('要離開房間嗎？', () => { session.close(); calls.close(); history.replaceState(null, '', location.pathname + location.search); setTimeout(() => location.reload(), 350); }),
   mic: () => media('audio'),
   cam: () => media('video'),
   role: () => { roleOpen = true; sfx('flip'); render(); },
@@ -700,6 +754,12 @@ document.addEventListener('click', (e) => {
   const t = e.target.closest('.tag');
   if (t) return tapPlayer(t.dataset.id);
   if (e.target === $('world') || e.target === ui || e.target === tagBox) { const id = world.pick(e.clientX, e.clientY); if (id && S) tapPlayer(id); }
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !sheet.hidden) return close();
+  if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return; // 注音選字時的 Enter 不算
+  if (e.target.id === 'line') { e.preventDefault(); say(); }
+  if (e.target.id === 'name') { e.target.blur(); if (room) does.enter(); }
 });
 addEventListener('hashchange', () => { const r = new URLSearchParams(location.hash.slice(1)).get('r'); if (r && r !== room) location.reload(); });
 

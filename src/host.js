@@ -1,6 +1,7 @@
 // 房主：保管唯一的真實狀態，把每個人「可以看到的部分」分別送出去。
 import { createGame, act, advance, viewFor, waitingFor, isGood, MIN_PLAYERS, MAX_PLAYERS, DEFAULT_OPTIONS } from './engine.js';
 import { botAction } from './bots.js';
+import { clip } from './clip.js';
 
 const BOT_NAMES = ['小麥', '阿福', '圓圓', '豆豆', '咕咕', '毛毛', '丸子', '栗子', '布丁'];
 const AWAY_MS = 25000; // 遊戲中離線多久後由電腦代打
@@ -26,6 +27,8 @@ export class Host {
     this.dueStep = -1;
     const now = Date.now();
     for (const p of this.players) this.seen[p.id] = now;
+    const me = saved && this.players.find((p) => p.id === id);
+    if (me) { me.name = clean(name); if (!this.game) this.#wear(me, avatar); }
   }
 
   hasPlayer(id) { return this.players.some((p) => p.id === id); }
@@ -37,10 +40,20 @@ export class Host {
     return Array.from({ length: MAX_PLAYERS }, (_, i) => i).find((i) => !used.has(i)) ?? 0;
   }
 
-  join(id, { name, avatar }) {
+  #wear(p, avatar) { if (Number.isInteger(avatar) && avatar >= 0 && avatar < MAX_PLAYERS && !this.players.some((x) => x.avatar === avatar)) p.avatar = avatar; }
+
+  join(id, { name, avatar, fresh }) {
     if (this.banned.has(id)) return false;
     this.seen[id] = Date.now();
-    if (this.hasPlayer(id)) return true;
+    const old = this.players.find((p) => p.id === id);
+    if (old) { // 回來的人可能改了名字或人物
+      if (!fresh) return true;
+      const was = `${old.name}/${old.avatar}`;
+      old.name = clean(name);
+      if (!this.game) this.#wear(old, avatar);
+      if (was !== `${old.name}/${old.avatar}`) this.sync();
+      return true;
+    }
     // 滿了就請一位電腦玩家讓位（遊戲進行中不動座位）
     if (this.players.length >= MAX_PLAYERS) {
       const bot = !this.game && this.players.findLast((p) => p.bot);
@@ -71,7 +84,7 @@ export class Host {
     const me = this.players.find((p) => p.id === pid);
     if (!me || !a) return;
     const lobby = !this.game;
-    if (a.type === 'avatar' && lobby && !this.players.some((p) => p.avatar === a.avatar) && a.avatar >= 0 && a.avatar < MAX_PLAYERS) me.avatar = a.avatar;
+    if (a.type === 'avatar' && lobby) this.#wear(me, a.avatar);
     else if (a.type === 'name') me.name = clean(a.name);
     else if (pid === this.id && this.#hostAction(a, lobby)) { /* 房主專用 */ } else if (this.game) {
       const next = act(this.game, pid, a);
@@ -185,4 +198,4 @@ export class Host {
   }
 }
 
-const clean = (name) => String(name ?? '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 8) || '村民';
+const clean = (name) => clip(String(name ?? '').replace(/[<>]/g, ''), 8) || '村民';

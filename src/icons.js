@@ -14,7 +14,7 @@ export const icon = {
   micOff: I('<rect x="17" y="5" width="14" height="23" rx="7" fill="#e6dcd0"/><path d="M10 23c0 18 28 18 28 0M24 37v7" fill="none"/><path d="M7 7l34 34" stroke="#ff5147" stroke-width="5"/>'),
   cam: I('<rect x="4" y="13" width="27" height="23" rx="6" fill="#58cf6b"/><path d="M31 22l12-7v19l-12-7z" fill="#58cf6b"/>'),
   camOff: I('<rect x="4" y="13" width="27" height="23" rx="6" fill="#e6dcd0"/><path d="M31 22l12-7v19l-12-7z" fill="#e6dcd0"/><path d="M7 7l34 34" stroke="#ff5147" stroke-width="5"/>'),
-  smile: I('<circle cx="24" cy="24" r="19" fill="#ffd54a"/><path d="M14 27q10 13 20 0z" fill="#fff"/><path d="M17 18v2M31 18v2" stroke-width="4.500"/>'),
+  chat: I('<path d="M24 6c12 0 20 7 20 16s-8 16-20 16c-2 0-4 0-6-.6L8 43l2-9C6 31 4 27 4 22 4 13 12 6 24 6z" fill="#fff"/><path d="M15 22v.2M24 22v.2M33 22v.2" stroke-width="6"/>'),
   menu: I('<path d="M9 13h30M9 24h30M9 35h30" stroke-width="5"/>'),
   close: I('<path d="M12 12l24 24M36 12L12 36" stroke-width="6"/>'),
   check: I('<path d="M8 25l11 11 21-24" stroke-width="8" fill="none"/><path d="M8 25l11 11 21-24" stroke="#fff" stroke-width="3.500" fill="none"/>'),
