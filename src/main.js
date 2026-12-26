@@ -1,0 +1,688 @@
+import qrcode from 'qrcode-generator';
+import { World, PLACES } from './world.js';
+import { AVATARS, CAST } from './cast.js';
+import { Session } from './session.js';
+import { Calls } from './rtc.js';
+import { randomId } from './net.js';
+import { isGood, EVIL_COUNT, MIN_PLAYERS, MAX_PLAYERS, buildRoles, failsNeeded, TEAM_SIZE } from './engine.js';
+import { icon } from './icons.js';
+import { ROLE, PLACE, GUIDE } from './text.js';
+import { sfx, speak, unlock, sound, setPref } from './sound.js';
+import './style.css';
+
+const $ = (id) => document.getElementById(id);
+const ui = $('ui');
+const tagBox = $('tags');
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const local = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* 無痕模式 */ } },
+};
+const img = (n, c = '') => `<img src="img/${n}.webp" alt="" class="${c}" draggable="false">`;
+const btn = (act, inner, c = '', label = '', extra = '') => `<button data-act="${act}" class="${c}" ${label ? `aria-label="${label}"` : ''} ${extra}>${inner}</button>`;
+
+const world = new World($('world'));
+const me = local.get('avl-me', { name: '', avatar: Math.floor(Math.random() * 10) });
+let room = new URLSearchParams(location.hash.slice(1)).get('r');
+if (room && !/^[a-z2-9]{6,12}$/.test(room)) room = null;
+let session = null;
+let calls = null;
+let S = null; // 房主送來的最新狀態
+let V = null; // S.view
+let marks = {}; // 我自己偷偷貼的標記
+let streams = new Map();
+let roleOpen = false;
+let shown = { step: -1, phase: null, round: -1 };
+let resultStage = null; // 任務揭曉進行到第幾張
+let online = false;
+
+const P = (id) => S.players.find((p) => p.id === id) ?? { id, name: '村民', avatar: 0 };
+const myId = () => session?.id;
+const amHost = () => !!session?.host;
+const playing = () => V?.order.includes(myId());
+const act = (a) => session.act(V ? { ...a, step: V.step } : a);
+const face = (id, c = '') => `<span class="face ${c}" style="--c:${AVATARS[P(id).avatar].color}">${img('a' + P(id).avatar)}</span>`;
+
+// ---------- 首頁 ----------
+
+function home() {
+  const joining = !!room;
+  ui.className = 'home';
+  ui.innerHTML = `
+    <h1 class="logo"><span>阿</span><span>瓦</span><span>隆</span></h1>
+    <div class="picker">
+      ${btn('avatar', icon.left, 'round', '上一個', 'data-d="-1"')}
+      <div class="hero" style="--c:${AVATARS[me.avatar].color}">${img('a' + me.avatar)}</div>
+      ${btn('avatar', icon.right, 'round', '下一個', 'data-d="1"')}
+    </div>
+    <input id="name" maxlength="8" placeholder="你的名字" aria-label="你的名字" value="${esc(me.name)}" autocomplete="off" enterkeyhint="done">
+    ${joining ? btn('enter', `${icon.play}<b>進村</b>`, 'big go') : `
+      ${btn('create', `${icon.house}<b>開房間</b>`, 'big go')}
+      ${btn('solo', `${icon.robot}<b>自己練習</b>`, 'big calm')}`}
+    <div class="corner">${btn('guide', icon.help, 'round', '怎麼玩')}</div>`;
+}
+
+async function enter(asHost, solo = false) {
+  me.name = $('name').value.trim() || '村民';
+  local.set('avl-me', me);
+  room ??= randomId(8);
+  ui.innerHTML = `<div class="waiting">${img('a' + me.avatar, 'bob')}<b>進村中</b></div>`;
+  history.replaceState(null, '', solo ? location.pathname + location.search : `#r=${room}`);
+  session = new Session({ code: room, asHost, id: randomId(8), name: me.name, avatar: me.avatar });
+  session.solo = solo;
+  session.onStatus = (ok) => {
+    if (ok === 'full') { ui.innerHTML = `<div class="waiting">${img('a' + me.avatar)}<b>房間滿了</b></div>`; return; }
+    online = ok;
+    document.body.classList.toggle('offline', !ok && !session.solo);
+  };
+  session.onState = onState;
+  session.onEmote = (from, m) => showEmote(from, m.e, m.to);
+  session.onSignal = (from, d) => calls?.signalIn(from, d);
+  await session.open();
+  calls = new Calls({
+    me: session.id,
+    signal: (to, d) => session.signal(to, d),
+    onStream: (id, s) => { if (s) streams.set(id, s); else streams.delete(id); syncTags(true); },
+  });
+  keepAwake();
+  if (solo) for (let i = 0; i < 4; i++) act({ type: 'bot' });
+  setTimeout(() => { if (!S && !amHost()) ui.innerHTML = `<div class="waiting">${img('a' + me.avatar, 'bob')}<b>等房主開門</b><small>請房主把遊戲畫面打開</small></div>`; }, 9000);
+}
+
+let lock;
+async function keepAwake() {
+  try { lock = await navigator.wakeLock?.request('screen'); } catch { /* 不支援就算了 */ }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && session && lock?.released !== false) keepAwake(); });
+
+// ---------- 狀態更新 ----------
+
+let lastJson = '';
+function onState(p) {
+  S = p;
+  V = p.view;
+  const key = JSON.stringify({ ...p, ack: 0 });
+  if (key === lastJson) return;
+  lastJson = key;
+  if (V && S.round !== shown.round) { marks = {}; roleOpen = false; }
+  const seats = V ? V.order.map((id) => ({ id, avatar: P(id).avatar })) : S.players.map((x) => ({ id: x.id, avatar: x.avatar }));
+  const sig = JSON.stringify(seats);
+  if (sig !== onState.sig) { onState.sig = sig; world.setPlayers(seats, seats.some((x) => x.id === myId()) ? myId() : seats[0]?.id); }
+  calls?.roster(S.players.filter((x) => !x.bot && x.on).map((x) => x.id));
+  const fresh = !V || V.step !== shown.step || S.round !== shown.round;
+  const prev = shown;
+  shown = { step: V?.step ?? -1, phase: V?.phase ?? 'lobby', round: S.round };
+  if (fresh && prev.phase !== null && !V && prev.phase !== 'lobby') { world.endFinale(); onState.sig = ''; onState(({ ...p })); }
+  render();
+  if (fresh) stage(prev);
+  world.setChosen(V && ['team', 'vote', 'voteResult', 'quest'].includes(V.phase) ? V.team : []);
+}
+
+/** 換階段時的鏡頭、動畫與旁白。 */
+async function stage(prev) {
+  const token = (stage.token = {});
+  const same = () => stage.token === token;
+  const fails = V?.results.filter((r) => !r.success).length ?? 0;
+  const evil = fails * 0.24;
+  world.lazy = ['team', 'vote', 'lobby', 'reveal'].includes(V?.phase ?? 'lobby');
+  resultStage = null;
+  if (!V) {
+    world.setShot('table'); world.setMood({ night: 0, evil: 0 }); world.setResults([]); world.setAuras({}); world.comeHome();
+    return;
+  }
+  if (V.phase !== 'questResult') world.setResults(V.results.map((r) => r.success));
+  const mine = playing();
+  const boss = V.order[0] && V.leader === myId();
+  switch (V.phase) {
+    case 'reveal':
+      world.endFinale();
+      world.setMood({ night: 1, evil: 0 });
+      world.setShot('sky');
+      sfx('night');
+      speak('天黑了。看看你是誰！');
+      roleOpen = false;
+      await wait(prev.phase === null ? 300 : 3000);
+      if (!same()) return;
+      world.setShot('table');
+      if (mine) { roleOpen = true; sfx('flip'); speak(ROLE[V.role].say); world.setAuras(auras()); }
+      render();
+      break;
+    case 'team': {
+      const back = prev.phase === 'questResult' || prev.phase === 'ladyResult' || prev.phase === null;
+      world.setMood({ night: 0, evil });
+      world.setShot('table');
+      world.comeHome();
+      world.setAuras(auras());
+      if (back || prev.phase === 'reveal' || prev.phase === 'voteResult') sfx('horn');
+      world.emote(V.leader, 'Cheer');
+      speak(boss ? `你是隊長！選 ${V.teamSize} 個人去${PLACE[PLACES[V.quest].key]}。` : `${P(V.leader).name}是隊長，正在選人。`);
+      break;
+    }
+    case 'vote': speak('你同意這一隊嗎？'); sfx('pop'); break;
+    case 'voteResult': {
+      const ok = V.history.at(-1).approved;
+      sfx('flip');
+      for (const id of V.order) world.emote(id, V.votes[id] ? 'Jump_Full_Short' : 'Hit_A');
+      await wait(900);
+      if (!same()) return;
+      sfx(ok ? 'yes' : 'no');
+      speak(ok ? '通過！出發！' : V.rejects === 4 ? '五次都沒通過，壞人贏了！' : '沒有通過，換下一位隊長。');
+      break;
+    }
+    case 'quest':
+      world.setShot(V.quest);
+      world.travel(V.team, V.quest);
+      speak(V.team.includes(myId()) ? '選一張牌！' : `他們去${PLACE[PLACES[V.quest].key]}了！`);
+      break;
+    case 'questResult': {
+      const r = V.results.at(-1);
+      const at = V.results.length - 1;
+      world.setShot(at);
+      if (prev.phase === null) { world.setResults(V.results.map((x) => x.success)); return; }
+      world.setResults(V.results.slice(0, -1).map((x) => x.success));
+      const cards = [...Array(r.team.length - r.fails).fill(true), ...Array(r.fails).fill(false)];
+      resultStage = { cards, open: 0 };
+      render();
+      await wait(1100);
+      for (let i = 0; i < cards.length; i++) {
+        if (!same()) return;
+        resultStage.open = i + 1;
+        sfx(cards[i] ? 'sun' : 'moon');
+        render();
+        await wait(cards[i + 1] === false ? 1150 : 850);
+      }
+      if (!same()) return;
+      resultStage.done = true;
+      render();
+      if (r.success) {
+        speak('任務成功！');
+        sfx('win');
+        r.team.forEach((id) => world.emote(id, 'Cheer', {}));
+        world.triumph(at).then(() => sfx('boom'));
+        await wait(300);
+      } else {
+        speak('糟糕！有壞人搗蛋！');
+        world.setShot({ wide: at });
+        world.setMood({ evil: Math.max(0.6, evil) });
+        sfx('roar');
+        world.disaster(at);
+        await wait(1900);
+        if (same()) { sfx('roar'); r.team.forEach((id) => world.emote(id, 'Hit_A')); }
+      }
+      if (same()) world.setResults(V.results.map((x) => x.success));
+      break;
+    }
+    case 'lady':
+      world.setShot('table'); world.comeHome(); world.setMood({ night: 0.5, evil });
+      sfx('night');
+      speak(V.lady.holder === myId() ? '湖中女神來了！你想查誰？' : '湖中女神來了！');
+      break;
+    case 'ladyResult':
+      world.burstAt(V.lady.target, { n: 40, color: '#6fd0ff', speed: 2, size: 0.25, life: 1.5, up: 1 });
+      if (V.ladySaw) { sfx(V.ladySaw.good ? 'sun' : 'moon'); speak(V.ladySaw.good ? '他是好人。' : '他是壞人！'); }
+      break;
+    case 'finale': {
+      world.setShot('table'); world.comeHome(); world.setAuras(auras());
+      world.setMood({ night: 0.75, evil: V.reason === 'quests-good' ? 0.25 : 0.9 });
+      sfx('roar');
+      if (V.role === 'assassin' && V.reason === 'quests-good') speak('刺客！誰是梅林？');
+      else if (V.role && isGood(V.role)) speak('誰是刺客？猜猜看！');
+      else speak('刺客正在找梅林。');
+      break;
+    }
+    case 'end': {
+      const good = V.winner === 'good';
+      world.setAuras({});
+      world.setShot('table');
+      world.setMood(good ? { night: 0, evil: 0 } : { night: 0.35, evil: 1 });
+      await world.unmask(V.roles);
+      if (!same()) return;
+      for (const id of V.order) world.emote(id, isGood(V.roles[id]) === good ? 'Cheer' : 'Hit_A', isGood(V.roles[id]) === good ? {} : { once: true });
+      sfx(good ? 'win' : 'roar');
+      speak({ 'merlin-found': '刺客找到梅林了！壞人贏了！', 'merlin-safe': '梅林安全了！好人贏了！', 'last-hope': '大家找到刺客了！好人反敗為勝！' }[V.reason] ?? '壞人贏了！');
+      world.setShot('sky');
+      world.finale(good);
+      await wait(3600);
+      if (!same()) return;
+      shown.board = true;
+      render();
+      break;
+    }
+    default:
+  }
+}
+
+function auras() {
+  const out = {};
+  for (const [id, k] of Object.entries(V?.sees ?? {})) out[id] = k === 'evil' ? '#ff3b4e' : '#b25cff';
+  return out;
+}
+
+// ---------- 畫面 ----------
+
+function render() {
+  if (!S) return;
+  if (V) game(); else lobby();
+  syncTags();
+}
+
+const mediaButtons = () => `<div class="media">
+    ${btn('mic', calls?.mic ? icon.mic : icon.micOff, `round ${calls?.mic ? 'on' : ''}`, '麥克風')}
+    ${btn('cam', calls?.cam ? icon.cam : icon.camOff, `round ${calls?.cam ? 'on' : ''}`, '鏡頭')}
+    ${btn('emotes', icon.smile, 'round', '表情')}
+  </div>`;
+const menuButton = () => `<div class="corner">${btn('menu', icon.menu, 'round', '選單')}</div>`;
+
+/** 內容沒變就不重畫，動畫才不會一直重播，也比較省電。 */
+function paint(html) {
+  if (paint.last === html && ui.firstElementChild) return;
+  paint.last = html;
+  ui.innerHTML = html;
+}
+
+function lobby() {
+  const n = S.players.length;
+  const need = Math.max(0, MIN_PLAYERS - n);
+  ui.className = 'lobby';
+  paint(`
+    ${session.solo ? '' : btn('invite', `${icon.share}<b>邀請朋友</b>`, 'pill invite')}
+    ${menuButton()}
+    <div class="dock">
+      ${mediaButtons()}
+      ${amHost() ? `
+        <div class="count"><b>${n}</b>人${need ? `<span>＋${need}${icon.robot}</span>` : ''}</div>
+        <div class="row">
+          ${btn('bot', `${icon.robot}<i>＋</i>`, 'round lg', '加入電腦玩家', n >= MAX_PLAYERS ? 'disabled' : '')}
+          ${btn('start', `${icon.play}<b>開始</b>`, 'big go')}
+          ${btn('setup', icon.gear, 'round lg', '角色設定')}
+        </div>` : `
+        <div class="count"><b>${n}</b>人</div>
+        <div class="hint">${img('a' + P(S.host).avatar, 'mini')} 等房主開始</div>`}
+    </div>`);
+}
+
+function track() {
+  const n = V.order.length;
+  const cur = V.phase === 'questResult' ? V.results.length - 1 : V.quest;
+  const hideLast = V.phase === 'questResult' && !resultStage?.done && resultStage;
+  return `<div class="track">${PLACES.map((p, i) => {
+    const r = hideLast && i === V.results.length - 1 ? null : V.results[i];
+    return `<button data-act="log" data-i="${i}" class="stop ${i === cur && V.phase !== 'end' ? 'now' : ''} ${r ? (r.success ? 'ok' : 'bad') : ''}" aria-label="${PLACE[p.key]}，${V.sizes[i]} 人">
+      ${img('p-' + p.key)}${r ? `<em>${r.success ? icon.sun : icon.moon}</em>` : `<em class="n">${V.sizes[i]}</em>`}${failsNeeded(n, i) === 2 && !r ? `<u>${icon.moon}${icon.moon}</u>` : ''}</button>`;
+  }).join('')}</div>
+  <div class="storms" role="img" aria-label="連續否決 ${V.rejects} 次">${Array.from({ length: 5 }, (_, i) => `<i class="${i < V.rejects + (V.phase === 'voteResult' && !V.history.at(-1).approved ? 1 : 0) ? 'on' : ''}">${icon.storm}</i>`).join('')}</div>`;
+}
+
+const slots = () => `<div class="slots">${Array.from({ length: V.teamSize }, (_, i) => (V.team[i] ? face(V.team[i], 'in') : '<span class="face empty"></span>')).join('')}</div>`;
+const pending = (ids) => {
+  const left = V.order.filter((id) => !ids.includes(id));
+  return `<div class="pending">${left.slice(0, 10).map((id) => face(id, 'xs')).join('')}</div>`;
+};
+
+function game() {
+  ui.className = `game ph-${V.phase}`;
+  const mine = playing();
+  const bare = V.phase === 'end' && !shown.board;
+  paint(`
+    ${bare ? '' : track()}
+    ${menuButton()}
+    ${mine && V.phase !== 'end' ? btn('role', `${img('f-' + V.role)}<i>${icon.eye}</i>`, `me ${isGood(V.role) ? 'good' : 'evil'}`, '看我的身分') : ''}
+    ${V.phase === 'questResult' ? reveal() : ''}
+    ${V.phase === 'end' ? (shown.board ? board() : banner()) : ''}
+    <div class="dock">${mediaButtons()}${V.phase === 'end' ? '' : panel(mine)}</div>
+    ${roleOpen && mine ? roleCard() : ''}`);
+  flips();
+}
+
+function panel(mine) {
+  const id = myId();
+  switch (V.phase) {
+    case 'reveal':
+      return V.ready.includes(id) || !mine ? `<div class="hint">${icon.zzz} 等大家看完</div>${pending(V.ready)}` : '';
+    case 'team': {
+      const lead = V.leader === id;
+      const full = V.team.length === V.teamSize;
+      return `${slots()}${lead
+        ? btn('propose', `${icon.check}<b>${full ? '就這一隊' : `點人物選 ${V.teamSize} 位`}</b>`, `big go ${full ? '' : 'soft'}`, '', full ? '' : 'disabled')
+        : `<div class="hint">${icon.crown} ${esc(P(V.leader).name)} 選人中</div>`}`;
+    }
+    case 'vote':
+      if (!mine || V.myVote !== null) return `${slots()}<div class="hint">${V.myVote === null ? '' : V.myVote ? icon.yes : icon.no} 等大家投票</div>${pending(V.voted)}`;
+      return `${slots()}<div class="row two">${btn('vote', `${icon.yes}<b>贊成</b>`, 'card yes', '', 'data-v="1"')}${btn('vote', `${icon.no}<b>反對</b>`, 'card no', '', 'data-v=""')}</div>`;
+    case 'voteResult': {
+      const h = V.history.at(-1);
+      const y = Object.values(h.votes).filter(Boolean).length;
+      return `<div class="verdict ${h.approved ? 'ok' : 'bad'}"><span>${icon.yes}<b>${y}</b></span><strong>${h.approved ? '通過' : '不通過'}</strong><span><b>${V.order.length - y}</b>${icon.no}</span></div>`;
+    }
+    case 'quest':
+      if (!V.team.includes(id) || V.myCard !== null) return `<div class="hint">${icon.zzz} 等隊員出牌</div><div class="pending">${V.team.filter((x) => !V.carded.includes(x)).map((x) => face(x, 'xs')).join('')}</div>`;
+      return `<div class="row two">${btn('card', `${icon.sun}<b>成功</b>`, 'card sun', '', 'data-v="1"')}${isGood(V.role)
+        ? `<div class="card moon locked" aria-label="好人不能出失敗">${icon.moon}<b>失敗</b><i>${icon.lock}</i></div>`
+        : btn('card', `${icon.moon}<b>失敗</b>`, 'card moon', '', 'data-v=""')}</div>`;
+    case 'lady':
+      return V.lady.holder === id ? ask(icon.lady, '你想查誰？') : `<div class="hint">${icon.lady} ${esc(P(V.lady.holder).name)} 問湖中女神</div>`;
+    case 'ladyResult':
+      return V.ladySaw ? `<div class="verdict ${V.ladySaw.good ? 'ok' : 'bad'}">${face(V.ladySaw.id)}<strong>${V.ladySaw.good ? '好人' : '壞人'}</strong>${V.ladySaw.good ? icon.sun : icon.moon}</div>`
+        : `<div class="hint">${icon.lady}${face(V.lady.target, 'xs')} 被查過了</div>`;
+    case 'finale':
+      if (V.role === 'assassin' && V.reason === 'quests-good' && !V.killed) return ask(img('f-merlin', 'who'), '誰是梅林？');
+      if (V.role && isGood(V.role) && !V.myGuess) return ask(img('f-assassin', 'who'), '誰是刺客？');
+      return `<div class="hint">${V.reason === 'quests-good' && !V.killed ? `${img('f-assassin', 'mini')} 刺客正在找梅林` : '大家猜刺客中'}</div>`;
+    default: return '';
+  }
+}
+const ask = (pic, text) => `<div class="ask">${pic}<b>${text}</b><small>點一個人物</small></div>`;
+
+function reveal() {
+  if (!resultStage) return '';
+  return `<div class="flips">${resultStage.cards.map((ok) => `<div class="flip ${ok ? 'sun' : 'moon'}"><span></span><span>${ok ? icon.sun : icon.moon}</span></div>`).join('')}</div>
+    ${resultStage.done ? `<div class="big-word ${V.results.at(-1).success ? 'ok' : 'bad'}">${V.results.at(-1).success ? '成功' : '失敗'}</div>` : ''}`;
+}
+/** 只切換樣式，翻牌動畫才會順。 */
+function flips() {
+  if (!resultStage) return;
+  const box = ui.querySelector('.flips');
+  box?.classList.toggle('dealt', resultStage.open > 0);
+  box?.querySelectorAll('.flip').forEach((el, i) => {
+    el.classList.toggle('open', i < resultStage.open);
+    el.classList.toggle('just', i === resultStage.open - 1 && !resultStage.done);
+  });
+}
+
+function roleCard() {
+  const r = V.role;
+  const good = isGood(r);
+  const seen = Object.entries(V.sees);
+  return `<div class="veil" data-act="ready"><div class="role ${good ? 'good' : 'evil'}">
+    <div class="art">${img('r-' + r)}</div>
+    <h2>${ROLE[r].name}</h2>
+    <p>${good ? icon.sun : icon.moon}${ROLE[r].tip}</p>
+    ${seen.length ? `<div class="seen">${seen.map(([id, k]) => `<span class="${k}">${face(id)}<small>${esc(P(id).name)}</small></span>`).join('')}</div>` : ''}
+    ${btn('ready', `${icon.check}<b>${V.phase === 'reveal' && !V.ready.includes(myId()) ? '記住了' : '蓋起來'}</b>`, 'big go')}
+  </div></div>`;
+}
+
+const banner = () => `<div class="big-word ${V.winner === 'good' ? 'ok' : 'bad'}">${V.winner === 'good' ? '好人贏了' : '壞人贏了'}</div>`;
+
+function board() {
+  const good = V.winner === 'good';
+  const cell = (id) => {
+    const r = V.roles[id];
+    const hit = V.guesses[id] === V.boss;
+    return `<li class="${isGood(r) ? 'good' : 'evil'} ${V.kill === id ? 'hit' : ''}">
+      ${img('f-' + r)}${face(id, 'xs')}<b>${ROLE[r].name}</b><small>${esc(P(id).name)}</small>
+      <span class="stars">${icon.star}${S.stars[id] ?? 0}${hit ? `<i title="猜中刺客">${icon.target}</i>` : ''}</span></li>`;
+  };
+  const ids = [...V.order].sort((a, b) => isGood(V.roles[b]) - isGood(V.roles[a]));
+  const my = playing() ? (V.role && isGood(V.role) === good) : null;
+  const why = { 'merlin-found': `刺客猜中梅林`, 'merlin-safe': '刺客沒猜中梅林', 'quests-evil': '三個任務失敗', rejects: '連續五次不通過', 'last-hope': '大家抓到刺客' }[V.reason];
+  return `<div class="board ${good ? 'good' : 'evil'}"><h2>${good ? icon.sun : icon.moon}${good ? '好人贏了' : '壞人贏了'}</h2>
+    <p>${why}${my === null ? '' : my ? '，你贏了！' : ''}</p>
+    <ul class="n${ids.length}">${ids.map(cell).join('')}</ul>
+    ${amHost() ? btn('again', `${icon.play}<b>再玩一次</b>`, 'big go') : `<div class="hint">${img('a' + P(S.host).avatar, 'mini')} 等房主再開一局</div>`}</div>`;
+}
+
+// ---------- 名牌（跟著 3D 人物走） ----------
+
+const tags = new Map();
+function syncTags(mediaChanged) {
+  if (!S) return;
+  const ids = V ? V.order : S.players.map((p) => p.id);
+  for (const [id, t] of tags) if (!ids.includes(id)) { t.el.remove(); tags.delete(id); }
+  const h = V?.phase === 'voteResult' ? V.votes : null;
+  for (const id of ids) {
+    const p = P(id);
+    let t = tags.get(id);
+    if (!t) {
+      const el = document.createElement('button');
+      el.className = 'tag';
+      el.dataset.id = id;
+      el.innerHTML = '<video playsinline autoplay></video><span class="vote"></span><span class="nm"></span><span class="mark"></span>';
+      tagBox.append(el);
+      t = { el, video: el.querySelector('video'), html: '' };
+      tags.set(id, t);
+    }
+    t.el.style.setProperty('--c', AVATARS[p.avatar].color);
+    const lead = V && V.leader === id && !['lobby', 'end', 'finale', 'reveal'].includes(V.phase);
+    const lady = V?.lady?.holder === id && V.phase !== 'end';
+    const done = V && ((V.phase === 'vote' && V.voted.includes(id)) || (V.phase === 'quest' && V.carded.includes(id)) || (V.phase === 'reveal' && V.ready.includes(id)) || (V.phase === 'finale' && V.guessed.includes(id)));
+    const nm = `${lead ? `<i class="crown">${icon.crown}</i>` : ''}${lady ? `<i>${icon.lady}</i>` : ''}${p.bot ? `<i>${icon.robot}</i>` : ''}<b>${esc(p.name)}</b>${done ? `<i class="ok">${icon.check}</i>` : ''}${!V && amHost() && id !== myId() ? '<i class="kick">✕</i>' : ''}`;
+    const mark = V && V.phase !== 'end' && marks[id] ? markPic(marks[id]) : '';
+    const vote = h && id in h ? icon[h[id] ? 'yes' : 'no'] : '';
+    const html = nm + mark + vote;
+    if (html !== t.html) {
+      t.html = html;
+      t.el.querySelector('.nm').innerHTML = nm;
+      t.el.querySelector('.mark').innerHTML = mark;
+      t.el.querySelector('.vote').innerHTML = vote;
+    }
+    t.el.classList.toggle('off', !p.on);
+    t.el.classList.toggle('me', id === myId());
+    t.el.classList.toggle('pickable', canPick(id));
+    t.el.setAttribute('aria-label', p.name);
+    if (mediaChanged || !t.media) {
+      t.media = true;
+      const s = id === myId() ? calls?.local : streams.get(id);
+      const live = s?.getVideoTracks().some((x) => x.readyState === 'live' && !x.muted);
+      t.el.classList.toggle('live', !!live);
+      t.video.muted = id === myId();
+      if (s && t.video.srcObject !== s) t.video.srcObject = s;
+      if (!s) t.video.srcObject = null;
+      if (s) t.video.play().catch(() => {});
+    }
+  }
+}
+const spot = {};
+world.onFrame = () => {
+  for (const [id, t] of tags) {
+    const ok = world.headAt(id, spot) && !document.body.classList.contains('board-open');
+    const vis = ok && spot.x > -40 && spot.x < innerWidth + 40 && spot.y > 0 && spot.y < innerHeight;
+    if (vis) {
+      const x = Math.min(innerWidth - 34, Math.max(34, spot.x)).toFixed(1);
+      const tr = `translate(${x}px,${spot.y.toFixed(1)}px) translate(-50%,-100%)`;
+      if (tr !== t.tr) { t.tr = tr; t.el.style.transform = tr; t.el.style.zIndex = Math.round(1000 - spot.z * 900); }
+    }
+    if (vis !== t.vis) { t.vis = vis; t.el.style.visibility = vis ? 'visible' : 'hidden'; }
+  }
+};
+
+function canPick(id) {
+  if (!V || !playing()) return false;
+  const m = myId();
+  if (V.phase === 'team') return V.leader === m && (V.team.includes(id) || V.team.length < V.teamSize);
+  if (V.phase === 'lady') return V.lady.holder === m && id !== m && !V.lady.past.includes(id);
+  if (V.phase === 'finale') return id !== m && ((V.role === 'assassin' && V.reason === 'quests-good' && !V.killed) || (isGood(V.role) && !V.myGuess));
+  return false;
+}
+
+function tapPlayer(id) {
+  if (!S || !id) return;
+  if (!V) {
+    if (id === myId()) return wardrobe();
+    if (!amHost()) return;
+    sfx('pop');
+    if (P(id).bot) act({ type: 'kick', id }); else confirmPick(id, '請他離開？', () => act({ type: 'kick', id }));
+    return;
+  }
+  if (V.phase === 'end') return;
+  if (canPick(id)) {
+    if (V.phase === 'team') { sfx('pop'); world.emote(id, 'Jump_Full_Short'); return act({ type: 'pick', id }); }
+    const kill = V.phase === 'finale' && V.role === 'assassin';
+    return confirmPick(id, V.phase === 'lady' ? '查這個人？' : kill ? '他是梅林？' : '他是刺客？', () => act({ type: V.phase === 'lady' ? 'lady' : kill ? 'kill' : 'guess', id }));
+  }
+  if (id !== myId()) markSheet(id); else if (playing()) { roleOpen = true; render(); }
+}
+
+// ---------- 彈出選單 ----------
+
+const sheet = $('sheet');
+function open(html, cls = '') { sheet.className = cls; sheet.innerHTML = `<div class="paper">${btn('close', icon.close, 'round x', '關閉')}${html}</div>`; sheet.hidden = false; }
+function close() { sheet.hidden = true; sheet.innerHTML = ''; }
+
+function confirmPick(id, text, yes) {
+  open(`<div class="center">${face(id, 'xl')}<h2>${esc(P(id).name)}</h2><p>${text}</p><div class="row">${btn('sure', `${icon.check}<b>對！</b>`, 'big go')}</div></div>`);
+  confirmPick.yes = yes;
+}
+
+const MARKS = ['sun', 'moon', 'merlin', 'assassin'];
+const markPic = (m) => (icon[m] ? icon[m] : img('f-' + m));
+function markSheet(id) {
+  open(`<div class="center">${face(id, 'xl')}<h2>${esc(P(id).name)}</h2><p>我猜他是…（只有你看得到）</p>
+    <div class="row marks">${MARKS.map((m) => btn('mark', markPic(m), `chip ${marks[id] === m ? 'on' : ''}`, { sun: '好人', moon: '壞人', merlin: '梅林', assassin: '刺客' }[m], `data-m="${m}" data-id="${esc(id)}"`)).join('')}</div>
+    <p>對他說</p><div class="row marks">${['heart', 'think', 'angry'].map((e) => btn('emote', icon[e], 'chip', { heart: '我相信你', think: '嗯…', angry: '你是壞人' }[e], `data-e="${e}" data-to="${esc(id)}"`)).join('')}</div></div>`);
+}
+
+function wardrobe() {
+  const used = new Set(S.players.filter((p) => p.id !== myId()).map((p) => p.avatar));
+  open(`<div class="grid">${AVATARS.map((a, i) => btn('wear', `<span class="face" style="--c:${a.color}">${img('a' + i)}</span>`, P(myId()).avatar === i ? 'on' : '', `造型 ${i + 1}`, `data-i="${i}" ${used.has(i) ? 'disabled' : ''}`)).join('')}</div>`);
+}
+
+function inviteSheet() {
+  const url = location.href;
+  const qr = qrcode(0, 'M');
+  qr.addData(url);
+  qr.make();
+  open(`<div class="center"><div class="qr">${qr.createSvgTag({ cellSize: 6, margin: 2, scalable: true })}</div><p>掃一下，或傳連結給朋友</p>${btn('copy', `${icon.share}<b>傳連結</b>`, 'big go')}</div>`);
+}
+async function shareLink() {
+  const url = location.href;
+  try {
+    if (navigator.share && world.mobile) return await navigator.share({ title: '阿瓦隆', text: '來玩阿瓦隆！', url });
+    await navigator.clipboard.writeText(url);
+    toast('連結複製好了');
+  } catch (e) { if (e.name !== 'AbortError') toast(url); }
+}
+
+const OPT = [['percival', 'percival'], ['morgana', 'morgana'], ['mordred', 'mordred'], ['oberon', 'oberon']];
+function setupSheet() {
+  const n = Math.max(MIN_PLAYERS, S.players.length);
+  const o = S.options;
+  const roles = buildRoles(n, o);
+  const uniq = [...new Set(roles)];
+  const slotsLeft = EVIL_COUNT[n] - 1;
+  const evilOn = ['morgana', 'mordred', 'oberon'].filter((r) => o[r]).length;
+  open(`<div class="setup"><h2>${n} 人這樣玩</h2>
+    <div class="cast">${uniq.map((r) => { const c = roles.filter((x) => x === r).length; return `<span class="${isGood(r) ? 'good' : 'evil'}">${img('f-' + r)}<b>${ROLE[r].name}</b>${c > 1 ? `<i>×${c}</i>` : ''}</span>`; }).join('')}</div>
+    <div class="opts">${OPT.map(([k, r]) => btn('opt', `${img('f-' + r)}<b>${ROLE[r].name}</b><i class="sw"></i>`, `opt ${o[k] ? 'on' : ''}`, '', `data-k="${k}" aria-pressed="${o[k]}" ${!o[k] && !isGood(r) && evilOn >= slotsLeft ? 'disabled' : ''}`)).join('')}
+      ${btn('opt', `${icon.lady}<b>湖中女神</b><i class="sw"></i>`, `opt ${o.lady ? 'on' : ''}`, '', `data-k="lady" aria-pressed="${o.lady}"`)}
+      ${btn('opt', `${icon.target}<b>抓到刺客就逆轉</b><i class="sw"></i>`, `opt ${o.lastHope ? 'on' : ''}`, '', `data-k="lastHope" aria-pressed="${o.lastHope}"`)}
+    </div></div>`, 'wide');
+}
+
+function menuSheet() {
+  open(`<div class="menu">
+    ${btn('guide', `${icon.help}<b>怎麼玩</b>`, 'opt')}
+    ${btn('pref', `${icon.note}<b>音樂</b><i class="sw"></i>`, `opt ${sound.music ? 'on' : ''}`, '', `data-k="music" aria-pressed="${sound.music}"`)}
+    ${btn('pref', `${icon.voice}<b>旁白</b><i class="sw"></i>`, `opt ${sound.voice ? 'on' : ''}`, '', `data-k="voice" aria-pressed="${sound.voice}"`)}
+    ${btn('eco', `${icon.leaf}<b>省電</b><i class="sw"></i>`, `opt ${local.get('avl-eco', false) ? 'on' : ''}`, '', `aria-pressed="${local.get('avl-eco', false)}"`)}
+    ${session && !session.solo ? btn('invite', `${icon.share}<b>邀請朋友</b>`, 'opt') : ''}
+    ${session ? btn('leave', `${icon.house}<b>離開</b>`, 'opt') : ''}</div>`);
+}
+
+let page = 0;
+function guide() {
+  const g = GUIDE[page];
+  const pics = [...(g.img ?? []).map((n) => img(n)), ...(g.icon ?? []).map((n) => icon[n])];
+  open(`<div class="guide"><div class="pics">${g.badge ? `<i class="badge">${icon[g.badge]}</i>` : ''}${pics.join('')}${g.icon2 ? `<i class="mid">${icon[g.icon2]}</i>` : ''}</div>
+    <h2>${g.text}</h2><p>${g.sub}</p>
+    <div class="row">${btn('page', icon.left, 'round lg', '上一頁', `data-d="-1" ${page ? '' : 'disabled'}`)}<span class="dots">${GUIDE.map((_, i) => `<i class="${i === page ? 'on' : ''}"></i>`).join('')}</span>
+    ${page < GUIDE.length - 1 ? btn('page', icon.right, 'round lg go', '下一頁', 'data-d="1"') : btn('close', icon.check, 'round lg go', '懂了')}</div></div>`);
+  speak(`${g.text}${g.sub}`);
+}
+
+/** 點任務圖示：看誰去過、誰投了什麼。 */
+function logSheet(i) {
+  const rows = V.history.filter((h) => h.quest === i);
+  const r = V.results[i];
+  open(`<div class="log"><h2>${img('p-' + PLACES[i].key)}${PLACE[PLACES[i].key]}</h2>
+    ${r ? `<div class="score">${icon.sun}<b>${r.team.length - r.fails}</b>${icon.moon}<b>${r.fails}</b></div>` : `<p>要 ${V.sizes[i]} 個人${failsNeeded(V.order.length, i) === 2 ? '，兩個月亮才算失敗' : ''}</p>`}
+    ${rows.map((h) => `<div class="try ${h.approved ? 'ok' : ''}"><div><i class="cr">${icon.crown}</i>${face(h.leader, 'xs')}<span>▸</span>${h.team.map((id) => face(id, 'xs')).join('')}</div>
+      <div class="votes">${icon.yes}${V.order.filter((id) => h.votes[id]).map((id) => face(id, 'xxs')).join('')}</div><div class="votes">${icon.no}${V.order.filter((id) => !h.votes[id]).map((id) => face(id, 'xxs')).join('')}</div></div>`).join('')}</div>`, 'wide');
+}
+
+function emoteSheet() {
+  open(`<div class="grid five">${['heart', 'laugh', 'think', 'cry', 'angry'].map((e) => btn('emote', icon[e], 'chip', e, `data-e="${e}"`)).join('')}</div>`);
+}
+const MOVES = { heart: 'Cheer', laugh: 'Jump_Full_Short', think: 'Interact', cry: 'Hit_A', angry: 'Unarmed_Idle' };
+function showEmote(from, e, to) {
+  if (!icon[e] || !S || !['heart', 'laugh', 'think', 'cry', 'angry'].includes(e)) return;
+  const a = {};
+  if (!world.headAt(from, a)) return;
+  const x0 = a.x; const y0 = a.y - 30;
+  const has = to && world.headAt(to, a);
+  const el = document.createElement('i');
+  el.className = 'emo';
+  el.innerHTML = icon[e];
+  $('fly').append(el);
+  sfx('pop');
+  world.emote(from, MOVES[e]);
+  const end = has ? `translate(${a.x}px,${a.y - 20}px) scale(1.5)` : `translate(${x0}px,${y0 - 120}px) scale(1.7)`;
+  el.animate([{ transform: `translate(${x0}px,${y0}px) scale(.2)` }, { transform: `translate(${x0}px,${y0 - 40}px) scale(1.6)`, offset: 0.25 }, { transform: end, offset: 0.85 }, { transform: end, opacity: 0 }], { duration: 1900, easing: 'ease-in-out' }).onfinish = () => el.remove();
+}
+
+let toastTimer;
+function toast(t) { $('say').textContent = t; $('say').className = 'on'; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('say').className = ''; }, 2600); }
+
+// ---------- 操作 ----------
+
+async function media(kind) {
+  try {
+    await calls.toggle(kind);
+  } catch (e) {
+    toast(e.name === 'NotAllowedError' ? '請在瀏覽器允許使用' : '找不到裝置');
+  }
+  syncTags(true);
+  render();
+}
+
+const does = {
+  avatar: (d) => { me.name = $('name').value; me.avatar = (me.avatar + +d.d + 10) % 10; home(); },
+  create: () => { room = null; enter(true); },
+  solo: () => { room = null; enter(true, true); },
+  enter: () => enter(Session.wasHost(room)),
+  guide: () => { page = 0; guide(); },
+  page: (d) => { page += +d.d; guide(); },
+  close, menu: menuSheet, setup: setupSheet, invite: inviteSheet, copy: shareLink, emotes: emoteSheet,
+  bot: () => act({ type: 'bot' }),
+  start: () => { close(); act({ type: 'start' }); },
+  again: () => act({ type: 'again' }),
+  opt: (d) => { act({ type: 'options', options: { [d.k]: !S.options[d.k] } }); setupSheet(); },
+  wear: (d) => { act({ type: 'avatar', avatar: +d.i }); me.avatar = +d.i; local.set('avl-me', me); close(); },
+  pref: (d) => { setPref(d.k, !sound[d.k]); menuSheet(); },
+  eco: () => { const v = !local.get('avl-eco', false); local.set('avl-eco', v); world.setEco(v); menuSheet(); },
+  leave: () => { session.close(); calls.close(); history.replaceState(null, '', location.pathname + location.search); setTimeout(() => location.reload(), 350); },
+  mic: () => media('audio'),
+  cam: () => media('video'),
+  role: () => { roleOpen = true; sfx('flip'); render(); },
+  ready: () => { roleOpen = false; if (V.phase === 'reveal' && !V.ready.includes(myId())) act({ type: 'ready' }); render(); },
+  propose: () => act({ type: 'propose' }),
+  vote: (d) => { sfx(d.v ? 'yes' : 'no'); act({ type: 'vote', yes: !!d.v }); },
+  card: (d) => { sfx('flip'); act({ type: 'card', ok: !!d.v }); },
+  sure: () => { const f = confirmPick.yes; close(); f?.(); },
+  mark: (d) => { if (marks[d.id] === d.m) delete marks[d.id]; else marks[d.id] = d.m; close(); syncTags(); },
+  emote: (d) => { close(); showEmote(myId(), d.e, d.to); session.emote(d.e, d.to ?? null); },
+  log: (d) => logSheet(+d.i),
+};
+
+document.addEventListener('click', (e) => {
+  unlock();
+  const b = e.target.closest('[data-act]');
+  if (b) { if (b.disabled) return; if (!['vote', 'card'].includes(b.dataset.act)) sfx('tap'); does[b.dataset.act]?.(b.dataset); return; }
+  if (e.target === sheet) return close();
+  const t = e.target.closest('.tag');
+  if (t) return tapPlayer(t.dataset.id);
+  if (e.target === $('world') || e.target === ui || e.target === tagBox) { const id = world.pick(e.clientX, e.clientY); if (id && S) tapPlayer(id); }
+});
+addEventListener('hashchange', () => { const r = new URLSearchParams(location.hash.slice(1)).get('r'); if (r && r !== room) location.reload(); });
+
+// ---------- 啟動 ----------
+
+home();
+world.setShot('intro');
+world.load().then(() => {
+  if (local.get('avl-eco', false)) world.setEco(true);
+  $('load').classList.add('done');
+  setTimeout(() => $('load').remove(), 700);
+}).catch((e) => { console.error(e); $('load').innerHTML = '<b>這台裝置打不開 3D 畫面</b>'; });
+if (import.meta.env.DEV) Object.assign(window, { world, S: () => S, V: () => V, does, sess: () => session, getCalls: () => calls, tapPlayer });

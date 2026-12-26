@@ -1,0 +1,8 @@
+<body style="margin:0;background:#7fb2e0"><canvas id=c width=1500 height=640></canvas><script type=module>
+import * as THREE from 'three';import {makeActor,AVATARS,CAST} from '/src/cast.js';
+const r=new THREE.WebGLRenderer({canvas:c,antialias:true,alpha:true,preserveDrawingBuffer:true});r.setSize(1500,640,false);
+const s=new THREE.Scene();s.add(new THREE.HemisphereLight(0xffffff,0x8899bb,2.2));const d=new THREE.DirectionalLight(0xfff0d0,2.4);d.position.set(3,5,6);s.add(d);
+const cam=new THREE.OrthographicCamera(-7.5,7.5,3.2,-3.2,.1,50);cam.position.set(0,1,20);
+let i=0;for(const l of AVATARS){const a=await makeActor(l);a.root.position.set(-6.6+i*1.45,.9,0);a.root.rotation.y=.35;s.add(a.root);i++}
+i=0;for(const l of Object.values(CAST)){const a=await makeActor(l);a.root.position.set(-6+i*1.7,-1.9,0);a.root.rotation.y=.35;s.add(a.root);i++}
+r.render(s,cam);document.title='ok'</script>

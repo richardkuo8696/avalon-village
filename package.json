@@ -1,0 +1,41 @@
+{
+  "name": "avalon-village",
+  "version": "1.0.0",
+  "description": "阿瓦隆小村：3D 卡通連線桌遊",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "test": "node --test test/*.test.js",
+    "assets": "node tools/build-assets.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/richardkuo8696/avalon-village.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/richardkuo8696/avalon-village/issues"
+  },
+  "homepage": "https://github.com/richardkuo8696/avalon-village#readme",
+  "dependencies": {
+    "mqtt": "^5.18.1",
+    "qrcode-generator": "^2.0.4",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/extensions": "^4.5.1",
+    "@gltf-transform/functions": "^4.5.1",
+    "aedes": "^2.2.1",
+    "meshoptimizer": "^1.3.0",
+    "playwright": "^1.66.1",
+    "sharp": "^0.35.6",
+    "vite": "^8.4.6",
+    "websocket-stream": "^5.5.2",
+    "ws": "^8.23.4"
+  },
+  "type": "module",
+  "private": true
+}

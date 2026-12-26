@@ -1,0 +1,6 @@
+<style>body{margin:0}canvas{width:100vw;height:100vh;display:block}</style><canvas id=c></canvas><script type=module>
+import {World} from '/src/world.js';
+const w=new World(c);window.w=w;cancelAnimationFrame(0);
+await w.load();w.setPlayers(Array.from({length:7},(_,i)=>({id:'p'+i,avatar:i})),'p0').then(()=>{document.title='ok'});
+window.run=(sec)=>{for(let t=0;t<sec;t+=1/20)w.update(1/20);w.renderer.render(w.scene,w.camera)};
+</script>

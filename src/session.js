@@ -1,0 +1,143 @@
+// 把 Net 與 Host 接起來：對畫面來說，當房主和當客人用起來一模一樣。
+import { Net, newKeys } from './net.js';
+import { Host } from './host.js';
+
+const store = {
+  get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* 無痕模式 */ } },
+};
+const tabGet = (k) => { try { return sessionStorage.getItem(k); } catch { return null; } };
+const tabSet = (k, v) => { try { sessionStorage.setItem(k, v); } catch { /* 無痕模式 */ } };
+
+/** 重新整理或關掉再打開都認得回來；同一台裝置同時開兩個分頁則算兩個人。 */
+function recall(code) {
+  const key = `avl:${code}`;
+  const all = store.get(key) ?? {};
+  const mine = tabGet(key);
+  if (mine && all[mine]) return all[mine];
+  return Object.values(all).find((r) => Date.now() - r.at > 9000 && Date.now() - r.at < 6 * 3600e3) ?? null;
+}
+function remember(code, rec) {
+  const key = `avl:${code}`;
+  store.set(key, { ...(store.get(key) ?? {}), [rec.id]: { ...rec, at: Date.now() } });
+  tabSet(key, rec.id);
+}
+
+export class Session {
+  constructor({ code, asHost, id, name, avatar }) {
+    Object.assign(this, { code, id, name, avatar, asHost });
+    this.state = null;
+    this.hostId = null;
+    this.seq = 0;
+    this.queue = [];
+    this.peers = {};
+    this.onState = () => {};
+    this.onStatus = () => {};
+    this.onEmote = () => {};
+    this.onSignal = () => {};
+  }
+
+  static wasHost(code) { return !!recall(code)?.host; }
+
+  async open() {
+    const old = recall(this.code);
+    this.rec = old ?? { id: this.id, keys: await newKeys(), host: this.asHost, pubs: {}, seq: 0 };
+    this.id = this.rec.id;
+    this.asHost = this.rec.host;
+    this.seq = this.rec.seq ?? 0;
+    remember(this.code, this.rec);
+    this.net = new Net({ code: this.code, id: this.id, keys: this.rec.keys });
+    this.net.onStatus = (ok) => this.onStatus(ok);
+    this.net.onRoom = (from, m) => this.#room(from, m);
+    this.net.onPrivate = (from, m) => this.#private(from, m);
+    await this.net.open();
+    if (this.asHost) await this.#startHost(); else {
+      if (this.rec.hostPub) { await this.net.trust(this.rec.hostId, this.rec.hostPub); this.hostId = this.rec.hostId; }
+      this.#hello();
+    }
+    this.beat = setInterval(() => this.#tick(), 2000);
+    this.#tick();
+  }
+
+  async #startHost() {
+    this.hostId = this.id;
+    for (const [id, pub] of Object.entries(this.rec.pubs)) await this.net.trust(id, pub);
+    this.host = new Host({
+      id: this.id, name: this.name, avatar: this.avatar, saved: this.rec.saved,
+      send: (pid, p) => (pid === this.id ? this.#take(structuredClone(p)) : this.net.private(pid, p)),
+      save: (saved) => { this.rec.saved = saved; remember(this.code, this.rec); },
+    });
+    this.hostTimer = setInterval(() => this.host.tick(), 400);
+    this.host.sync();
+    this.#hello();
+  }
+
+  #hello() { this.net.room({ t: 'hi', pk: this.rec.keys.pub, host: !!this.asHost, name: this.name, avatar: this.avatar }); }
+
+  #tick() {
+    this.beats = (this.beats ?? 0) + 1;
+    if (this.host) {
+      if (this.beats % 2 === 0) for (const p of this.host.players) if (!p.bot && p.id !== this.id) this.host.push(p.id);
+      if (this.beats % 4 === 0) this.#hello();
+    } else if (!this.state || Date.now() - this.lastState > 9000) this.#hello();
+    else this.net.private(this.hostId, { t: 'hb' });
+    this.#flush();
+    if (this.beats % 2 === 0) remember(this.code, this.rec);
+  }
+
+  async #room(from, m) {
+    if (m.t === 'hi') {
+      if (!m.pk || !(await this.net.trust(from, m.pk))) return;
+      if (this.host) {
+        if (m.host) return;
+        this.rec.pubs[from] = m.pk;
+        if (this.host.join(from, m)) this.host.push(from); else this.net.private(from, { t: 'full' });
+      } else if (m.host && (!this.hostId || this.hostId === from)) {
+        const first = !this.hostId;
+        this.hostId = from;
+        Object.assign(this.rec, { hostId: from, hostPub: m.pk });
+        remember(this.code, this.rec);
+        if (first || !this.state) this.#hello();
+      }
+    } else if (m.t === 'emote') this.onEmote(from, m);
+    else if (m.t === 'sig' && m.to === this.id) this.onSignal(from, m.d);
+  }
+
+  #private(from, m) {
+    if (this.host) {
+      if (m.t === 'bye') return this.host.leave(from);
+      if (!this.host.hasPlayer(from)) return;
+      return this.host.handle(from, m);
+    }
+    if (from !== this.hostId) return;
+    if (m.t === 'state') this.#take(m);
+    if (m.t === 'full') this.onStatus('full');
+  }
+
+  #take(p) {
+    this.lastState = Date.now();
+    this.queue = this.queue.filter((q) => q.seq > p.ack);
+    this.state = p;
+    this.onState(p);
+  }
+
+  /** 送出動作；沒收到房主確認就一直重送。 */
+  act(a) {
+    if (this.host) return this.host.apply(this.id, a);
+    this.rec.seq = ++this.seq;
+    remember(this.code, this.rec);
+    this.queue.push({ t: 'act', seq: this.seq, a });
+    this.#flush();
+  }
+  #flush() { if (this.hostId && !this.host) for (const q of this.queue) this.net.private(this.hostId, q); }
+
+  emote(e, to = null) { this.net.room({ t: 'emote', e, to }); }
+  signal(to, d) { this.net.room({ t: 'sig', to, d }); }
+
+  close() {
+    clearInterval(this.beat);
+    clearInterval(this.hostTimer);
+    if (!this.host && this.hostId) this.net.private(this.hostId, { t: 'bye' });
+    setTimeout(() => this.net.close(), 300);
+  }
+}

@@ -1,0 +1,17 @@
+<body style="margin:0;background:#888"><script type=module>
+import * as THREE from 'three';import {makeActor,AVATARS,CAST,loadGLB} from '/src/cast.js';import {toon,outline} from '/src/toon.js';import {makeDragon} from '/src/fx.js';
+const r=new THREE.WebGLRenderer({antialias:true,alpha:true,preserveDrawingBuffer:true});r.setPixelRatio(1);
+window.out={};
+const s=new THREE.Scene();s.add(new THREE.HemisphereLight(0xffffff,0xa8a0c0,1.9));const d=new THREE.DirectionalLight(0xfff0d8,2.6);d.position.set(-3,4,5);s.add(d);
+const shot=(n,size,obj,box,q=.9)=>{r.setSize(size*2,size*2);const c=new THREE.OrthographicCamera(box[0]-box[2],box[0]+box[2],box[1]+box[2],box[1]-box[2],.1,60);c.position.set(0,0,30);s.add(obj);r.render(s,c);s.remove(obj);
+ const k=document.createElement('canvas');k.width=k.height=size;const g=k.getContext('2d');g.imageSmoothingQuality='high';g.drawImage(r.domElement,0,0,size,size);out[n]=k.toDataURL('image/webp',q);const im=new Image(110,110);im.src=out[n];document.body.append(im)};
+const pose=(a,clip,t)=>{a.play(clip,{fade:0});a.mixer.setTime(0);a.mixer.update(t);a.root.rotation.y=.3;a.root.rotation.x=.06};
+let i=0;for(const l of AVATARS){const a=await makeActor(l);pose(a,'Idle',.3);shot('a'+i++,192,a.root,[.0,.86,.44])}
+const P={merlin:['Unarmed_Idle',.4],percival:['Idle',.4],loyal:['Cheer',.45],assassin:['Idle',.4],morgana:['Spellcasting',.5],mordred:['Taunt',.8],oberon:['Spellcasting',.6],minion:['Taunt',.7]};
+for(const [k,l] of Object.entries(CAST)){let a=await makeActor(l);pose(a,...P[k]);const S=l.scale??1;shot('r-'+k,420,a.root,[0,.63*S,.78*S]);shot('f-'+k,160,a.root,[0,.88*S,.47*S])}
+const kit=await loadGLB('village');
+for(const [k,n,ry,sc] of [['windmill','building_windmill_blue',.5,1],['mine','building_mine_blue',.4,1],['church','building_church_blue',-.5,1],['watermill','building_watermill_blue',1.5,1],['castle','building_castle_blue',-.3,1]]){
+ const o=kit.scene.getObjectByName(n).clone(true);const m=[];o.traverse(x=>{if(x.isMesh)m.push(x)});m.forEach(x=>{const g=new THREE.BufferGeometry();for(const [q,z] of [['position',3],['normal',3],['uv',2]]){const A=x.geometry.attributes[q],f=new Float32Array(A.count*z);for(let i=0;i<A.count;i++)for(let j=0;j<z;j++)f[i*z+j]=A.getComponent(i,j);g.setAttribute(q,new THREE.BufferAttribute(f,z))}g.setIndex(Array.from(x.geometry.index.array));x.geometry=g;x.material=toon({map:x.material.map});outline(x,.012)});
+ const w=new THREE.Group();w.add(o);w.rotation.set(.38,ry,0,'XYZ');const b=new THREE.Box3().setFromObject(w),c=b.getCenter(new THREE.Vector3()),z=b.getSize(new THREE.Vector3());shot('p-'+k,160,w,[c.x,c.y,Math.max(z.x,z.y)/2*1.04])}
+const dr=makeDragon();const cv=new THREE.CatmullRomCurve3([[-9,-2,-9],[-6,2,-5],[-2.4,1.2,-2],[0,.2,1],[2,.6,4]].map(v=>new THREE.Vector3(...v)));dr.fly(cv);dr.at(.86);dr.update(.35);const dg=new THREE.Group();dg.add(dr.group);shot('dragon',420,dg,[-1.2,1,3.3]);
+document.title='ok'</script>
