@@ -8,7 +8,7 @@ import { randomId } from './net.js';
 import { isGood, EVIL_COUNT, MIN_PLAYERS, MAX_PLAYERS, buildRoles, failsNeeded, TEAM_SIZE } from './engine.js';
 import { icon } from './icons.js';
 import { ROLE, PLACE, GUIDE, PRIVATE } from './text.js';
-import { sfx, speak, unlock, setMusic, sound, setPref } from './sound.js';
+import { sfx, speak, unlock, setMusic, sound, setPref, setTalking, audio } from './sound.js';
 import './style.css';
 
 const $ = (id) => document.getElementById(id);
@@ -90,7 +90,8 @@ async function enter(asHost, solo = false) {
     me: session.id,
     signal: (to, d) => session.signal(to, d),
     onStream: (id, s) => { if (s) streams.set(id, s); else streams.delete(id); syncTags(true); },
-    onLost: () => { toast('麥克風或鏡頭停了，再按一次就好'); syncTags(true); render(); },
+    audio,
+    onLost: () => { toast('麥克風或鏡頭停了，再按一次就好'); setTalking(!!calls.mic); syncTags(true); render(); },
   });
   if (!asHost && !solo && !session.host) setInterval(() => document.body.classList.toggle('nohost', !!S && !session.over && Date.now() - session.lastState > 13000), 2000);
   if (S) { refreshCalls(); render(); }
@@ -488,7 +489,7 @@ function syncTags(mediaChanged) {
       const s = id === myId() ? calls?.local : streams.get(id);
       const live = s?.getVideoTracks().some((x) => x.readyState === 'live' && !x.muted);
       t.el.classList.toggle('live', !!live);
-      t.video.muted = id === myId();
+      t.video.muted = id === myId() || !sound.friends;
       if (s && t.video.srcObject !== s) t.video.srcObject = s;
       if (!s) t.video.srcObject = null;
       if (s) t.video.play().catch(() => {});
@@ -499,6 +500,7 @@ function syncTags(mediaChanged) {
   for (const [id, s] of streams) { // 旁觀的朋友沒有座位，還是要聽得到聲音
     if (ids.includes(id)) continue;
     const a = extra.get(id) ?? extra.set(id, new Audio()).get(id);
+    a.muted = !sound.friends;
     if (a.srcObject !== s) { a.srcObject = s; a.play().catch(() => {}); }
   }
 }
@@ -621,6 +623,7 @@ function menuSheet() {
     ${btn('guide', `${icon.help}<b>怎麼玩</b>`, 'opt')}
     ${btn('pref', `${icon.note}<b>背景音樂</b><i class="sw"></i>`, `opt ${sound.music ? 'on' : ''}`, '', `data-k="music" aria-pressed="${sound.music}"`)}
     ${btn('pref', `${icon.voice}<b>旁白</b><i class="sw"></i>`, `opt ${sound.voice ? 'on' : ''}`, '', `data-k="voice" aria-pressed="${sound.voice}"`)}
+    ${session?.solo ? '' : btn('pref', `${icon.chat}<b>朋友的聲音</b><i class="sw"></i>`, `opt ${sound.friends ? 'on' : ''}`, '', `data-k="friends" aria-pressed="${sound.friends}"`)}
     ${btn('eco', `${icon.leaf}<b>省電</b><i class="sw"></i>`, `opt ${local.get('avl-eco', false) ? 'on' : ''}`, '', `aria-pressed="${local.get('avl-eco', false)}"`)}
     ${session && !session.solo ? btn('invite', `${icon.share}<b>邀請朋友</b>`, 'opt') : ''}
     ${amHost() && V && V.phase !== 'end' ? btn('nudge', `${icon.robot}<b>有人發呆？電腦幫忙</b>`, 'opt') + btn('again', `${icon.play}<b>結束這局，重新開始</b>`, 'opt') : ''}
@@ -705,10 +708,12 @@ function toast(t) { $('say').textContent = t; $('say').className = 'on'; clearTi
 async function media(kind) {
   try {
     await calls.toggle(kind);
+    if (kind === 'audio' && calls.mic && !media.told) { media.told = true; toast('坐在一起就不用開麥克風'); }
   } catch (e) {
     const what = kind === 'audio' ? '麥克風' : '鏡頭';
     toast(!navigator.mediaDevices ? '請改用 Chrome 或 Safari 打開' : { NotAllowedError: `請允許瀏覽器使用${what}`, NotFoundError: `這台裝置沒有${what}`, NotReadableError: `${what}正被別的程式使用` }[e.name] ?? `${what}打不開，再試一次`);
   }
+  setTalking(!!calls?.mic);
   syncTags(true);
   render();
 }
@@ -726,10 +731,10 @@ const does = {
   again: () => { if (V && V.phase !== 'end') return askSure('這局不玩了，重新開始？', () => act({ type: 'again' })); close(); act({ type: 'again' }); },
   send: say,
   nudge: () => { close(); act({ type: 'nudge' }); },
-  tell: () => speak(ROLE[V.role].say),
+  tell: () => (calls?.mic ? toast('先關麥克風，不然大家會聽到') : speak(ROLE[V.role].say)),
   opt: (d) => { act({ type: 'options', options: { [d.k]: !S.options[d.k] } }); setupSheet(); },
   wear: (d) => { act({ type: 'avatar', avatar: +d.i }); me.avatar = session.avatar = +d.i; local.set('avl-me', me); close(); },
-  pref: (d) => { setPref(d.k, !sound[d.k]); menuSheet(); },
+  pref: (d) => { setPref(d.k, !sound[d.k]); syncTags(true); menuSheet(); },
   eco: () => { const v = !local.get('avl-eco', false); local.set('avl-eco', v); world.setEco(v); menuSheet(); },
   leave: () => askSure('要離開房間嗎？', () => { session.close(); calls.close(); history.replaceState(null, '', location.pathname + location.search); setTimeout(() => location.reload(), 350); }),
   mic: () => media('audio'),

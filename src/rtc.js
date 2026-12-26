@@ -1,6 +1,8 @@
 // 視訊與語音：每兩位玩家之間直接連線（WebRTC），畫面不經過任何伺服器。
 const ICE = { iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }] };
 
+import { Gate, Meter } from './gate.js';
+
 const KINDS = ['audio', 'video'];
 
 /**
@@ -9,8 +11,8 @@ const KINDS = ['audio', 'video'];
  * 訊號都帶著輪次（e），而且每次都送完整內容；掉了、重複或亂序都沒關係。
  */
 export class Calls {
-  constructor({ me, signal, onStream, onLost = () => {} }) {
-    Object.assign(this, { me, onStream, onLost });
+  constructor({ me, signal, onStream, onLost = () => {}, audio = () => null }) {
+    Object.assign(this, { me, onStream, onLost, audio });
     this.peers = new Map();
     this.local = new MediaStream();
     this.want = new Set();
@@ -90,13 +92,39 @@ export class Calls {
       return;
     }
     const got = await navigator.mediaDevices.getUserMedia(kind === 'audio'
-      ? { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }
+      ? { audio: { echoCancellation: 'all', noiseSuppression: true, autoGainControl: true } }
       : { video: { width: { ideal: 320 }, height: { ideal: 320 }, frameRate: { ideal: 15, max: 20 }, facingMode: 'user' } });
     const track = got.getTracks()[0];
     this.local.addTrack(track);
     track.onended = () => { this.local.removeTrack(track); this.#refresh(); this.onLost(); }; // 來電、拔掉耳機、系統收回權限
+    if (kind === 'audio') this.#guard(track);
     this.#refresh();
     for (const id of this.want) if (!this.peers.has(id)) this.#check(id);
+  }
+
+  /** 看著大家的音量，把喇叭漏回麥克風的聲音擋下來。 */
+  #guard(track) {
+    let meter;
+    try { const ctx = this.audio(); if (ctx) meter = new Meter(ctx, track); } catch { /* 量不到就不擋，至少聲音會通 */ }
+    if (!meter) return;
+    const gate = new Gate();
+    const timer = setInterval(() => {
+      if (track.readyState !== 'live' || track !== this.mic) { clearInterval(timer); meter.stop(); return; }
+      const mine = meter.read();
+      const ok = mine === null || gate.step(performance.now(), mine, this.#loudest());
+      if (track.enabled !== ok) track.enabled = ok;
+    }, 40);
+  }
+  #loudest() {
+    let top = 0;
+    const now = performance.now();
+    for (const { lines } of this.peers.values()) {
+      for (const { timestamp: t, audioLevel } of lines?.[0].receiver.getSynchronizationSources?.() ?? []) {
+        const at = t > 1e11 ? t - performance.timeOrigin : t; // 各家瀏覽器的起點不同
+        if (now - at < 500) top = Math.max(top, audioLevel ?? 0);
+      }
+    }
+    return top;
   }
 
   #refresh() { for (const p of this.peers.values()) this.#run(p, () => this.#attach(p)); }

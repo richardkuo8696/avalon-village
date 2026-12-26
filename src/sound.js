@@ -3,9 +3,24 @@ let ctx;
 let bus;
 let musicBus;
 
-const pref = { music: true, voice: true };
+const pref = { music: true, voice: true, friends: true };
 try { Object.assign(pref, JSON.parse(localStorage.getItem('avl-sound') ?? '{}')); } catch { /* 無痕模式 */ }
 const save = () => { try { localStorage.setItem('avl-sound', JSON.stringify(pref)); } catch { /* 無痕模式 */ } };
+
+let talking = false;
+/** 開著麥克風時不放音樂和旁白、音效小聲，免得被收進去傳給大家。 */
+function level() {
+  if (!ctx) return;
+  bus.gain.setTargetAtTime(talking ? 0.2 : 0.5, ctx.currentTime, 0.05);
+  musicBus.gain.setTargetAtTime(pref.music && !talking ? 0.5 : 0, ctx.currentTime, 0.1);
+}
+export function setTalking(on) {
+  if (talking === on) return;
+  talking = on;
+  if (on) globalThis.speechSynthesis?.cancel();
+  level();
+}
+export const audio = () => { unlock(); return ctx; };
 
 export function unlock() {
   if (!ctx) {
@@ -14,10 +29,11 @@ export function unlock() {
     bus.gain.value = 0.5;
     bus.connect(ctx.destination);
     musicBus = ctx.createGain();
-    musicBus.gain.value = pref.music ? 0.5 : 0;
+    musicBus.gain.value = 0;
+    level();
     musicBus.connect(bus);
     song();
-    document.addEventListener('visibilitychange', () => (document.hidden ? ctx.suspend() : ctx.resume().catch(() => {})));
+    document.addEventListener('visibilitychange', () => (document.hidden && !talking ? ctx.suspend() : ctx.resume().catch(() => {})));
   }
   if (ctx.state !== 'running') ctx.resume().catch(() => {});
   if (!unlock.said && 'speechSynthesis' in window) { // iPhone 要在點擊當下先開過口，之後才能自動唸旁白
@@ -130,7 +146,7 @@ function song() {
   let motif = [];
   let playing = tune;
   setInterval(() => {
-    if (!pref.music || ctx.state !== 'running') { next = ctx.currentTime + 0.2; return; }
+    if (!pref.music || talking || ctx.state !== 'running') { next = ctx.currentTime + 0.2; return; }
     while (next < ctx.currentTime + 1.2) {
       const i = step % 8;
       if (i === 0 && playing !== tune) { playing = tune; step = 0; motif = []; at = 3; } // 在小節開頭換歌才順
@@ -160,7 +176,7 @@ let zh;
 function pickVoice() { zh = speechSynthesis.getVoices().filter((v) => /^zh|cmn/i.test(v.lang)).sort((a, b) => /TW|Hant/i.test(b.lang) - /TW|Hant/i.test(a.lang))[0]; }
 if ('speechSynthesis' in window) { pickVoice(); speechSynthesis.addEventListener?.('voiceschanged', pickVoice); }
 export function speak(text) {
-  if (!pref.voice || !('speechSynthesis' in window) || !text) return;
+  if (!pref.voice || talking || !('speechSynthesis' in window) || !text) return;
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
   u.lang = 'zh-TW';
@@ -173,6 +189,6 @@ export const sound = pref;
 export function setPref(k, v) {
   pref[k] = v;
   save();
-  if (k === 'music' && ctx) musicBus.gain.setTargetAtTime(v ? 0.5 : 0, ctx.currentTime, 0.1);
+  if (k === 'music') level();
   if (k === 'voice' && !v) globalThis.speechSynthesis?.cancel();
 }
