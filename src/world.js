@@ -44,6 +44,7 @@ export class World {
     this.shake = 0;
     this.time = 0;
     this.onFrame = () => {};
+    this.onBang = () => {};
     this.placeState = [];
     this.calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
   }
@@ -285,13 +286,13 @@ export class World {
     this.list = list;
     const ids = new Set(list.map((p) => p.id));
     for (const [id, a] of this.actors) if (!ids.has(id)) { this.#remove(a); this.actors.delete(id); }
-    await Promise.all(list.map(async (p) => {
+    await Promise.allSettled(list.map(async (p) => {
       const old = this.actors.get(p.id);
       if (old && old.look === p.avatar) return;
       if (old) this.#remove(old);
       const slot = { look: p.avatar, id: p.id };
       this.actors.set(p.id, slot);
-      const actor = await makeActor(AVATARS[p.avatar]);
+      const actor = await makeActor(AVATARS[p.avatar]).catch((e) => { this.actors.delete(p.id); throw e; });
       if (this.actors.get(p.id) !== slot) return actor.dispose();
       Object.assign(slot, { actor, ring: this.#ring(AVATARS[p.avatar].color) });
       this.scene.add(actor.root, slot.ring);
@@ -299,7 +300,13 @@ export class World {
     }));
     this.#seatAll();
   }
-  #remove(s) { s.actor?.dispose(); s.ring?.removeFromParent(); s.aura?.removeFromParent(); }
+  #remove(s) {
+    s.actor?.dispose();
+    s.ring?.removeFromParent();
+    s.ring?.children.forEach((m) => m.material.dispose());
+    s.aura?.removeFromParent();
+    s.aura?.material.dispose();
+  }
 
   #ring(color) {
     const g = new THREE.Group();
@@ -354,6 +361,7 @@ export class World {
     }));
   }
   comeHome() {
+    this.rainbow.hide();
     for (const s of this.actors.values()) if (s.away) { s.away = false; if (s.home) this.#walk(s, s.home, 1.8).then(() => this.#face(s, new THREE.Vector3())); }
   }
 
@@ -378,12 +386,14 @@ export class World {
 
   /** 結局：每個人變回真正的身分。 */
   async unmask(roles) {
+    const token = (this.maskToken = {});
     for (const id of this.list.map((p) => p.id)) {
+      if (this.maskToken !== token) return;
       const s = this.actors.get(id);
       if (!s?.actor || s.role) continue;
       const look = CAST[roles[id]];
       const actor = await makeActor(look);
-      if (this.actors.get(id) !== s) { actor.dispose(); return; }
+      if (this.maskToken !== token || this.actors.get(id) !== s) { actor.dispose(); return; }
       actor.root.position.copy(s.actor.root.position);
       actor.root.rotation.copy(s.actor.root.rotation);
       s.actor.dispose();
@@ -406,7 +416,7 @@ export class World {
       const p = this.places[wide ? this.shot.wide : this.shot];
       const f = new THREE.Vector3(Math.sin(p.rot), 0, Math.cos(p.rot));
       pos.copy(p.pos).addScaledVector(f, (pt ? 9.4 : 6.6) * (wide ? 1.5 : 1)).setY(pt ? 4 + p.h * 0.35 : 2.6 + p.h * 0.35);
-      look.copy(p.pos).addScaledVector(f, 0.8).setY(p.h * (wide ? 0.95 : 0.5));
+      look.copy(p.pos).addScaledVector(f, 0.8).setY(p.h * (wide ? 0.95 : pt ? 0.42 : 0.24));
     } else if (this.shot === 'intro') {
       const a = Math.sin(this.time * 0.09) * 0.45;
       const d = pt ? 27 : 19;
@@ -419,10 +429,11 @@ export class World {
       // 圓桌：依畫面比例自動退到剛好裝得下所有人
       const halfV = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
       const need = (pt ? 2.75 : 3.7) / (halfV * this.camera.aspect);
-      const d = Math.max(need, pt ? 9 : 8.6);
+      const many = (this.list?.length ?? 0) > 6;
+      const d = Math.max(need, pt ? 9 : many ? 10.4 : 8.8); // 人多就站遠一點，名牌才不會疊到任務列
       const tilt = pt ? 0.72 : 0.66;
       pos.set(Math.sin(this.time * 0.13) * 0.25, Math.sin(tilt) * d, Math.cos(tilt) * d);
-      look.set(0, pt ? 0.2 : 0.5, pt ? -0.7 : -0.15);
+      look.set(0, pt ? -0.25 : many ? 0.1 : -0.15, pt ? -0.7 : many ? -0.35 : 0);
     }
   }
 
@@ -449,6 +460,7 @@ export class World {
     this.tween(0.9, (t) => p.group.scale.setScalar(p.scale * (1 + Math.sin(t * Math.PI * 3) * 0.1 * (1 - t))), (t) => t);
     for (let k = 0; k < 6; k++) {
       const at = top.clone().add(new THREE.Vector3((Math.random() - 0.5) * 4, 0.6 + Math.random() * 1.6, (Math.random() - 0.5) * 2));
+      this.onBang();
       this.fx.firework(at, ['#ffd34d', '#ff7aa8', '#6fd0ff', '#8cf08a', '#ff9a4d'][k % 5]);
       await wait(330);
     }
@@ -468,9 +480,11 @@ export class World {
     const h = p.h + 1.5;
     const at = (a, b, y) => p.pos.clone().addScaledVector(f, a).addScaledVector(s, b).setY(y);
     const path = new THREE.CatmullRomCurve3([at(-16, -15, h + 6), at(-7, -7.5, h + 2.2), at(-2.6, -3.4, h + 0.9), at(-0.9, -0.6, h + 0.9), at(-1.6, 2.6, h + 1.8), at(-7, 8, h + 4), at(-16, 17, h + 9)]);
+    const flight = (this.flight = {});
     this.dragon.fly(path);
     let hit = false;
     await this.tween(5.2, (t) => {
+      if (this.flight !== flight) return;
       this.dragon.at(t);
       if (!fire || t < 0.36 || t > 0.66) return;
       if (!hit) { hit = true; this.shake = this.calm ? 0 : 0.35; p.mat.color.set('#6d5a80'); p.mat.emissive.set('#1c0030'); }
@@ -479,7 +493,7 @@ export class World {
       this.fx.stream(m, to, 5);
       if (Math.random() < 0.6) this.fx.burst(p.pos.clone().setY(p.h * (0.3 + Math.random() * 0.6)), { n: 5, color: Math.random() < 0.5 ? '#b14dff' : '#ff4d8d', speed: 1.6, size: 0.45, life: 0.8, up: 1.6 });
     }, (t) => t);
-    this.dragon.hide();
+    if (this.flight === flight) this.dragon.hide();
   }
 
   /** 結局：拔出石中劍，或巨龍盤旋。 */
@@ -490,6 +504,7 @@ export class World {
       this.tween(2.4, (t) => { this.sword.position.y = 1.28 + t * 1.5; this.sword.rotation.y = t * TAU * 2; this.swordMat.emissiveIntensity = 0.35 + t; });
       this.rainbow.show(new THREE.Vector3(0, -1.5, -13), this, 3);
       for (let k = 0; this.endToken === token && k < 60; k++) {
+        if (!document.hidden && k < 14) this.onBang();
         if (!document.hidden) this.fx.firework(new THREE.Vector3((Math.random() - 0.5) * 13, 4 + Math.random() * 4, -5 - Math.random() * 5), ['#ffd34d', '#ff7aa8', '#6fd0ff', '#8cf08a', '#c08cff'][k % 5]);
         await wait(k < 14 ? 380 : 1500);
       }
@@ -499,7 +514,9 @@ export class World {
     }
   }
   endFinale() {
-    this.endToken = null;
+    this.endToken = this.maskToken = this.flight = null;
+    this.placeState = [];
+    this.dragon.hide();
     this.beam.hide();
     this.rainbow.hide();
     this.sword.position.y = 1.28;
@@ -515,8 +532,8 @@ export class World {
   }
 
   resize() {
-    const w = innerWidth;
-    const h = innerHeight;
+    const w = (this.w = innerWidth);
+    const h = (this.h = innerHeight);
     const was = this.portrait;
     this.portrait = h > w * 1.05;
     this.renderer.setPixelRatio(this.ratio);
@@ -535,7 +552,7 @@ export class World {
     const loop = (t) => {
       this.raf = document.hidden ? 0 : requestAnimationFrame(loop);
       const dt = (t - last) / 1000;
-      const lazy = this.lazy && !this.tweens.size ? 24 : this.fps;
+      const lazy = this.lazy && !this.tweens.size ? Math.min(24, this.fps) : this.fps;
       if (dt < 1 / lazy - 0.004) return;
       last = t;
       this.update(Math.min(dt, this.maxStep ?? 0.1));
@@ -634,8 +651,8 @@ export class World {
     V1.copy(s.actor.root.position);
     V1.y += 1.28 * (s.actor.look.scale ?? 1);
     V1.project(this.camera);
-    out.x = (V1.x * 0.5 + 0.5) * innerWidth;
-    out.y = (-V1.y * 0.5 + 0.5) * innerHeight;
+    out.x = (V1.x * 0.5 + 0.5) * this.w;
+    out.y = (-V1.y * 0.5 + 0.5) * this.h;
     out.z = V1.z;
     return V1.z < 1;
   }

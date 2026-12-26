@@ -9,7 +9,11 @@ export const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 const base = import.meta.env?.BASE_URL ?? './';
 const cache = new Map();
 export const loadGLB = (n) => {
-  if (!cache.has(n)) cache.set(n, loader.loadAsync(`${base}assets/${n}.glb`));
+  if (!cache.has(n)) {
+    const p = loader.loadAsync(`${base}assets/${n}.glb`);
+    cache.set(n, p);
+    p.catch(() => cache.delete(n)); // 網路斷了下次再抓
+  }
   return cache.get(n);
 };
 
@@ -118,7 +122,7 @@ export async function makeActor(look) {
       actor.busy = once;
       return clip.duration / speed;
     },
-    dispose() { mixer.stopAllAction(); root.removeFromParent(); mats.forEach((m) => m.dispose()); },
+    dispose() { mixer.stopAllAction(); root.removeFromParent(); root.traverse((o) => { if (o.isSkinnedMesh) o.skeleton.dispose(); }); mats.forEach((m) => m.dispose()); },
   };
   mixer.addEventListener('finished', () => { if (actor.busy) { actor.busy = false; actor.play(actor.rest ?? 'Unarmed_Idle'); } });
   actor.play('Unarmed_Idle');

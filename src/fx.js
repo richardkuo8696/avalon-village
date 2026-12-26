@@ -125,7 +125,7 @@ export function makeSky() {
         gl_FragColor=vec4(c,1.);
       }`,
   }));
-  mesh.renderOrder = -10;
+  mesh.renderOrder = 10; // 最後才畫，被村莊擋住的天空就不用算
   mesh.frustumCulled = false;
   return { mesh, set(n, e, t) { u.night.value = n; u.evil.value = e; u.time.value = t; } };
 }

@@ -19,7 +19,8 @@ export class Host {
     this.stars = saved?.stars ?? {};
     this.round = saved?.round ?? 0;
     this.seen = {};
-    this.ack = {};
+    this.ack = saved?.ack ?? {};
+    this.banned = new Set(saved?.banned ?? []);
     this.think = {};
     this.due = null;
     this.dueStep = -1;
@@ -37,6 +38,7 @@ export class Host {
   }
 
   join(id, { name, avatar }) {
+    if (this.banned.has(id)) return false;
     this.seen[id] = Date.now();
     if (this.hasPlayer(id)) return true;
     // 滿了就請一位電腦玩家讓位（遊戲進行中不動座位）
@@ -58,6 +60,7 @@ export class Host {
   /** 處理玩家送來的動作。seq 讓重送的動作只算一次。 */
   handle(pid, msg) {
     this.seen[pid] = Date.now();
+    if (msg.t === 'acts' && Array.isArray(msg.q)) { for (const q of msg.q) this.handle(pid, q); return; }
     if (msg.t !== 'act') return;
     if (msg.seq <= (this.ack[pid] ?? 0)) return this.push(pid);
     this.ack[pid] = msg.seq;
@@ -81,7 +84,14 @@ export class Host {
   #hostAction(a, lobby) {
     switch (a.type) {
       case 'bot': if (lobby && this.players.length < MAX_PLAYERS) this.#addBot(); return true;
-      case 'kick': if (lobby && a.id !== this.id) this.players = this.players.filter((p) => p.id !== a.id); return true;
+      case 'kick':
+        if (!lobby || a.id === this.id) return true;
+        if (!this.players.find((p) => p.id === a.id)?.bot) { this.banned.add(a.id); this.send(a.id, { t: 'kicked' }); }
+        this.players = this.players.filter((p) => p.id !== a.id);
+        return true;
+      case 'nudge': // 有人發呆太久，房主請電腦幫他走這一步
+        if (this.game) for (const id of waitingFor(this.game)) if (id !== this.id) this.#botStep(id);
+        return true;
       case 'options': if (lobby) for (const k of Object.keys(DEFAULT_OPTIONS)) if (typeof a.options?.[k] === 'boolean') this.options[k] = a.options[k]; return true;
       case 'start':
         if (!lobby) return true;
@@ -116,6 +126,10 @@ export class Host {
 
   /** 每半秒跑一次：推進動畫階段、讓電腦玩家行動、清掉離開的人。 */
   tick(now = Date.now()) {
+    // 房主的手機剛睡醒：這段時間收不到任何人的消息，不能算他們離線
+    const gap = now - (this.lastTick ?? now);
+    this.lastTick = now;
+    if (gap > 5000) for (const id in this.seen) this.seen[id] = Math.min(now, this.seen[id] + gap);
     if (!this.game) {
       const before = this.players.length;
       this.players = this.players.filter((p) => p.bot || p.id === this.id || now - (this.seen[p.id] ?? 0) < GONE_MS);
@@ -145,16 +159,21 @@ export class Host {
       }
       if (now < this.think[id]) continue;
       this.think[id] = 0;
-      const a = botAction(viewFor(g, id), id, this.rng);
-      if (!a) continue;
-      const next = act(this.game, id, a);
-      if (next !== this.game) { this.#set(next); this.sync(); return; }
+      if (this.#botStep(id)) { this.sync(); return; }
     }
+  }
+
+  #botStep(id) {
+    const a = botAction(viewFor(this.game, id), id, this.rng);
+    const next = a ? act(this.game, id, a) : this.game;
+    if (next === this.game) return false;
+    this.#set(next);
+    return true;
   }
 
   payload(pid, now = Date.now()) {
     return {
-      t: 'state', host: this.id, round: this.round, options: this.options, stars: this.stars, ack: this.ack[pid] ?? 0,
+      t: 'state', rev: (this.rev = Math.max(now, (this.rev ?? 0) + 1)), host: this.id, round: this.round, options: this.options, stars: this.stars, ack: this.ack[pid] ?? 0,
       players: this.players.map((p) => ({ id: p.id, name: p.name, avatar: p.avatar, bot: !!p.bot, on: this.online(p, now) })),
       view: this.game ? viewFor(this.game, pid) : null,
     };
@@ -162,7 +181,7 @@ export class Host {
   push(pid) { this.send(pid, this.payload(pid)); }
   sync() {
     for (const p of this.players) if (!p.bot) this.push(p.id);
-    this.save({ players: this.players, options: this.options, game: this.game, stars: this.stars, round: this.round });
+    this.save({ players: this.players, options: this.options, game: this.game, stars: this.stars, round: this.round, ack: this.ack, banned: [...this.banned] });
   }
 }
 

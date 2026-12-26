@@ -6,8 +6,8 @@ import { Calls } from './rtc.js';
 import { randomId } from './net.js';
 import { isGood, EVIL_COUNT, MIN_PLAYERS, MAX_PLAYERS, buildRoles, failsNeeded, TEAM_SIZE } from './engine.js';
 import { icon } from './icons.js';
-import { ROLE, PLACE, GUIDE } from './text.js';
-import { sfx, speak, unlock, sound, setPref } from './sound.js';
+import { ROLE, PLACE, GUIDE, PRIVATE } from './text.js';
+import { sfx, speak, unlock, setMusic, sound, setPref } from './sound.js';
 import './style.css';
 
 const $ = (id) => document.getElementById(id);
@@ -37,6 +37,9 @@ let shown = { step: -1, phase: null, round: -1 };
 let resultStage = null; // 任務揭曉進行到第幾張
 let online = false;
 
+// 會洩漏身分的旁白只在自己練習時唸；大家坐在一起時，每支手機都說一樣的話
+const secret = (mine, all) => speak(session.solo ? mine : all);
+const refreshCalls = () => calls?.roster(S.players.filter((x) => !x.bot && x.on).map((x) => x.id));
 const P = (id) => S.players.find((p) => p.id === id) ?? { id, name: '村民', avatar: 0 };
 const myId = () => session?.id;
 const amHost = () => !!session?.host;
@@ -72,7 +75,8 @@ async function enter(asHost, solo = false) {
   session = new Session({ code: room, asHost, id: randomId(8), name: me.name, avatar: me.avatar });
   session.solo = solo;
   session.onStatus = (ok) => {
-    if (ok === 'full') { ui.innerHTML = `<div class="waiting">${img('a' + me.avatar)}<b>房間滿了</b></div>`; return; }
+    const stop = { full: '房間滿了', kicked: '房主請你離開了', moved: '在別的分頁打開了' }[ok];
+    if (stop) { paint(`<div class="waiting">${img('a' + me.avatar)}<b>${stop}</b></div>`); if (ok !== 'full') { calls?.close(); S = V = null; tagBox.replaceChildren(); tags.clear(); } return; }
     online = ok;
     document.body.classList.toggle('offline', !ok && !session.solo);
   };
@@ -85,6 +89,7 @@ async function enter(asHost, solo = false) {
     signal: (to, d) => session.signal(to, d),
     onStream: (id, s) => { if (s) streams.set(id, s); else streams.delete(id); syncTags(true); },
   });
+  if (S) { refreshCalls(); render(); }
   keepAwake();
   if (solo) for (let i = 0; i < 4; i++) act({ type: 'bot' });
   setTimeout(() => { if (!S && !amHost()) ui.innerHTML = `<div class="waiting">${img('a' + me.avatar, 'bob')}<b>等房主開門</b><small>請房主把遊戲畫面打開</small></div>`; }, 9000);
@@ -102,19 +107,20 @@ let lastJson = '';
 function onState(p) {
   S = p;
   V = p.view;
-  const key = JSON.stringify({ ...p, ack: 0 });
+  const key = JSON.stringify({ ...p, ack: 0, rev: 0 });
   if (key === lastJson) return;
   lastJson = key;
   if (V && S.round !== shown.round) { marks = {}; roleOpen = false; }
   const seats = V ? V.order.map((id) => ({ id, avatar: P(id).avatar })) : S.players.map((x) => ({ id: x.id, avatar: x.avatar }));
   const sig = JSON.stringify(seats);
-  if (sig !== onState.sig) { onState.sig = sig; world.setPlayers(seats, seats.some((x) => x.id === myId()) ? myId() : seats[0]?.id); }
-  calls?.roster(S.players.filter((x) => !x.bot && x.on).map((x) => x.id));
+  if (sig !== onState.sig) { onState.sig = sig; world.ready = world.setPlayers(seats, seats.some((x) => x.id === myId()) ? myId() : seats[0]?.id); }
+  refreshCalls();
   const fresh = !V || V.step !== shown.step || S.round !== shown.round;
   const prev = shown;
-  shown = { step: V?.step ?? -1, phase: V?.phase ?? 'lobby', round: S.round };
-  if (fresh && prev.phase !== null && !V && prev.phase !== 'lobby') { world.endFinale(); onState.sig = ''; onState(({ ...p })); }
+  shown = { step: V?.step ?? -1, phase: V?.phase ?? 'lobby', round: S.round, board: !fresh && prev.board };
+  if (fresh && prev.phase !== null && !V && prev.phase !== 'lobby') { world.endFinale(); onState.sig = ''; lastJson = ''; return onState(p); }
   render();
+  if (fresh && !sheet.querySelector('.guide, .menu')) close();
   if (fresh) stage(prev);
   world.setChosen(V && ['team', 'vote', 'voteResult', 'quest'].includes(V.phase) ? V.team : []);
 }
@@ -127,9 +133,16 @@ async function stage(prev) {
   const evil = fails * 0.24;
   world.lazy = ['team', 'vote', 'lobby', 'reveal'].includes(V?.phase ?? 'lobby');
   resultStage = null;
+  setMusic(!V ? 'day' : { reveal: 'night', lady: 'night', ladyResult: 'night', vote: 'tense', voteResult: 'tense', quest: 'tense', questResult: 'tense', finale: 'duel', end: V.winner === 'good' ? 'joy' : 'duel' }[V.phase] ?? (fails === 2 ? 'tense' : 'day'));
   if (!V) {
     world.setShot('table'); world.setMood({ night: 0, evil: 0 }); world.setResults([]); world.setAuras({}); world.comeHome();
     return;
+  }
+  if (prev.phase === null) { // 重新整理或中途加入：先等人物載好
+    await world.ready;
+    if (!same()) return;
+    world.setShot('table');
+    world.setMood({ night: 0, evil });
   }
   if (V.phase !== 'questResult') world.setResults(V.results.map((r) => r.success));
   const mine = playing();
@@ -139,13 +152,14 @@ async function stage(prev) {
       world.endFinale();
       world.setMood({ night: 1, evil: 0 });
       world.setShot('sky');
-      sfx('night');
+      sfx('start');
+      setTimeout(() => sfx('night'), 900);
       speak('天黑了。看看你是誰！');
       roleOpen = false;
       await wait(prev.phase === null ? 300 : 3000);
       if (!same()) return;
       world.setShot('table');
-      if (mine) { roleOpen = true; sfx('flip'); speak(ROLE[V.role].say); world.setAuras(auras()); }
+      if (mine) { roleOpen = true; sfx('flip'); secret(ROLE[V.role].say, PRIVATE.role); }
       render();
       break;
     case 'team': {
@@ -153,13 +167,12 @@ async function stage(prev) {
       world.setMood({ night: 0, evil });
       world.setShot('table');
       world.comeHome();
-      world.setAuras(auras());
       if (back || prev.phase === 'reveal' || prev.phase === 'voteResult') sfx('horn');
       world.emote(V.leader, 'Cheer');
       speak(boss ? `你是隊長！選 ${V.teamSize} 個人去${PLACE[PLACES[V.quest].key]}。` : `${P(V.leader).name}是隊長，正在選人。`);
       break;
     }
-    case 'vote': speak('你同意這一隊嗎？'); sfx('pop'); break;
+    case 'vote': speak('你同意這一隊嗎？'); sfx('vote'); break;
     case 'voteResult': {
       const ok = V.history.at(-1).approved;
       sfx('flip');
@@ -173,6 +186,7 @@ async function stage(prev) {
     case 'quest':
       world.setShot(V.quest);
       world.travel(V.team, V.quest);
+      sfx('walk');
       speak(V.team.includes(myId()) ? '選一張牌！' : `他們去${PLACE[PLACES[V.quest].key]}了！`);
       break;
     case 'questResult': {
@@ -215,37 +229,38 @@ async function stage(prev) {
     }
     case 'lady':
       world.setShot('table'); world.comeHome(); world.setMood({ night: 0.5, evil });
-      sfx('night');
+      sfx('water');
       speak(V.lady.holder === myId() ? '湖中女神來了！你想查誰？' : '湖中女神來了！');
       break;
     case 'ladyResult':
       world.burstAt(V.lady.target, { n: 40, color: '#6fd0ff', speed: 2, size: 0.25, life: 1.5, up: 1 });
-      if (V.ladySaw) { sfx(V.ladySaw.good ? 'sun' : 'moon'); speak(V.ladySaw.good ? '他是好人。' : '他是壞人！'); }
+      if (V.ladySaw) { sfx(session.solo ? (V.ladySaw.good ? 'sun' : 'moon') : 'flip'); secret(V.ladySaw.good ? '他是好人。' : '他是壞人！', PRIVATE.lady); }
       break;
     case 'finale': {
-      world.setShot('table'); world.comeHome(); world.setAuras(auras());
+      world.setShot('table'); world.comeHome();
       world.setMood({ night: 0.75, evil: V.reason === 'quests-good' ? 0.25 : 0.9 });
       sfx('roar');
-      if (V.role === 'assassin' && V.reason === 'quests-good') speak('刺客！誰是梅林？');
-      else if (V.role && isGood(V.role)) speak('誰是刺客？猜猜看！');
-      else speak('刺客正在找梅林。');
+      if (V.role === 'assassin' && V.reason === 'quests-good') secret('刺客！誰是梅林？', PRIVATE.last);
+      else if (V.role && isGood(V.role)) secret('誰是刺客？猜猜看！', PRIVATE.last);
+      else secret('刺客正在找梅林。', PRIVATE.last);
       break;
     }
     case 'end': {
       const good = V.winner === 'good';
-      world.setAuras({});
       world.setShot('table');
       world.setMood(good ? { night: 0, evil: 0 } : { night: 0.35, evil: 1 });
-      await world.unmask(V.roles);
+      await world.unmask(V.roles).catch(console.error);
       if (!same()) return;
       for (const id of V.order) world.emote(id, isGood(V.roles[id]) === good ? 'Cheer' : 'Hit_A', isGood(V.roles[id]) === good ? {} : { once: true });
       sfx(good ? 'win' : 'roar');
+      if (!good) setTimeout(() => sfx('lose'), 1300);
       speak({ 'merlin-found': '刺客找到梅林了！壞人贏了！', 'merlin-safe': '梅林安全了！好人贏了！', 'last-hope': '大家找到刺客了！好人反敗為勝！' }[V.reason] ?? '壞人贏了！');
       world.setShot('sky');
       world.finale(good);
       await wait(3600);
       if (!same()) return;
       shown.board = true;
+      sfx('star');
       render();
       break;
     }
@@ -264,6 +279,7 @@ function auras() {
 function render() {
   if (!S) return;
   if (V) game(); else lobby();
+  world.setAuras(V && playing() && roleOpen && V.phase !== 'end' ? auras() : {});
   syncTags();
 }
 
@@ -327,7 +343,7 @@ function game() {
   paint(`
     ${bare ? '' : track()}
     ${menuButton()}
-    ${mine && V.phase !== 'end' ? btn('role', `${img('f-' + V.role)}<i>${icon.eye}</i>`, `me ${isGood(V.role) ? 'good' : 'evil'}`, '看我的身分') : ''}
+    ${mine && V.phase !== 'end' ? btn('role', icon.eye, 'mine', '看我的身分') : ''}
     ${V.phase === 'questResult' ? reveal() : ''}
     ${V.phase === 'end' ? (shown.board ? board() : banner()) : ''}
     <div class="dock">${mediaButtons()}${V.phase === 'end' ? '' : panel(mine)}</div>
@@ -396,7 +412,7 @@ function roleCard() {
   const seen = Object.entries(V.sees);
   return `<div class="veil" data-act="ready"><div class="role ${good ? 'good' : 'evil'}">
     <div class="art">${img('r-' + r)}</div>
-    <h2>${ROLE[r].name}</h2>
+    <h2>${ROLE[r].name}${btn('tell', icon.voice, 'tell', '唸給我聽')}</h2>
     <p>${good ? icon.sun : icon.moon}${ROLE[r].tip}</p>
     ${seen.length ? `<div class="seen">${seen.map(([id, k]) => `<span class="${k}">${face(id)}<small>${esc(P(id).name)}</small></span>`).join('')}</div>` : ''}
     ${btn('ready', `${icon.check}<b>${V.phase === 'reveal' && !V.ready.includes(myId()) ? '記住了' : '蓋起來'}</b>`, 'big go')}
@@ -426,6 +442,7 @@ function board() {
 // ---------- 名牌（跟著 3D 人物走） ----------
 
 const tags = new Map();
+const extra = new Map();
 function syncTags(mediaChanged) {
   if (!S) return;
   const ids = V ? V.order : S.players.map((p) => p.id);
@@ -472,14 +489,20 @@ function syncTags(mediaChanged) {
       if (s) t.video.play().catch(() => {});
     }
   }
+  for (const [id, a] of extra) if (ids.includes(id) || !streams.has(id)) { a.srcObject = null; extra.delete(id); }
+  for (const [id, s] of streams) { // 旁觀的朋友沒有座位，還是要聽得到聲音
+    if (ids.includes(id)) continue;
+    const a = extra.get(id) ?? extra.set(id, new Audio()).get(id);
+    if (a.srcObject !== s) { a.srcObject = s; a.play().catch(() => {}); }
+  }
 }
 const spot = {};
 world.onFrame = () => {
   for (const [id, t] of tags) {
     const ok = world.headAt(id, spot) && !document.body.classList.contains('board-open');
-    const vis = ok && spot.x > -40 && spot.x < innerWidth + 40 && spot.y > 0 && spot.y < innerHeight;
+    const vis = ok && spot.x > -40 && spot.x < world.w + 40 && spot.y > 0 && spot.y < world.h;
     if (vis) {
-      const x = Math.min(innerWidth - 34, Math.max(34, spot.x)).toFixed(1);
+      const x = Math.min(world.w - 34, Math.max(34, spot.x)).toFixed(1);
       const tr = `translate(${x}px,${spot.y.toFixed(1)}px) translate(-50%,-100%)`;
       if (tr !== t.tr) { t.tr = tr; t.el.style.transform = tr; t.el.style.zIndex = Math.round(1000 - spot.z * 900); }
     }
@@ -577,6 +600,7 @@ function menuSheet() {
     ${btn('pref', `${icon.voice}<b>旁白</b><i class="sw"></i>`, `opt ${sound.voice ? 'on' : ''}`, '', `data-k="voice" aria-pressed="${sound.voice}"`)}
     ${btn('eco', `${icon.leaf}<b>省電</b><i class="sw"></i>`, `opt ${local.get('avl-eco', false) ? 'on' : ''}`, '', `aria-pressed="${local.get('avl-eco', false)}"`)}
     ${session && !session.solo ? btn('invite', `${icon.share}<b>邀請朋友</b>`, 'opt') : ''}
+    ${amHost() && V && V.phase !== 'end' ? btn('nudge', `${icon.robot}<b>有人發呆？電腦幫忙</b>`, 'opt') + btn('again', `${icon.play}<b>結束這局，重新開始</b>`, 'opt') : ''}
     ${session ? btn('leave', `${icon.house}<b>離開</b>`, 'opt') : ''}</div>`);
 }
 
@@ -646,7 +670,9 @@ const does = {
   close, menu: menuSheet, setup: setupSheet, invite: inviteSheet, copy: shareLink, emotes: emoteSheet,
   bot: () => act({ type: 'bot' }),
   start: () => { close(); act({ type: 'start' }); },
-  again: () => act({ type: 'again' }),
+  again: () => { close(); act({ type: 'again' }); },
+  nudge: () => { close(); act({ type: 'nudge' }); },
+  tell: () => speak(ROLE[V.role].say),
   opt: (d) => { act({ type: 'options', options: { [d.k]: !S.options[d.k] } }); setupSheet(); },
   wear: (d) => { act({ type: 'avatar', avatar: +d.i }); me.avatar = +d.i; local.set('avl-me', me); close(); },
   pref: (d) => { setPref(d.k, !sound[d.k]); menuSheet(); },
@@ -667,6 +693,7 @@ const does = {
 
 document.addEventListener('click', (e) => {
   unlock();
+  for (const m of [...[...tags.values()].map((t) => t.video), ...extra.values()]) if (m.srcObject && m.paused) m.play().catch(() => {});
   const b = e.target.closest('[data-act]');
   if (b) { if (b.disabled) return; if (!['vote', 'card'].includes(b.dataset.act)) sfx('tap'); does[b.dataset.act]?.(b.dataset); return; }
   if (e.target === sheet) return close();
@@ -680,6 +707,7 @@ addEventListener('hashchange', () => { const r = new URLSearchParams(location.ha
 
 home();
 world.setShot('intro');
+world.onBang = () => sfx('bang');
 world.load().then(() => {
   if (local.get('avl-eco', false)) world.setEco(true);
   $('load').classList.add('done');

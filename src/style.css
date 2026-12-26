@@ -89,11 +89,11 @@ button:disabled { opacity: .55; cursor: default; }
 .storms i { opacity: .28; filter: grayscale(1); display: flex; } .storms i.on { opacity: 1; filter: none; animation: pop .4s; }
 .storms svg { width: 1.35em; height: 1.35em; }
 
-.me { position: absolute; left: calc(var(--l) + .6em); bottom: calc(var(--b) + .8em); width: 4.6em; height: 4.6em; border-radius: 1.3em; border: var(--line); box-shadow: 0 5px 0 var(--ink); z-index: 2; }
-.me img { width: 100%; height: 100%; object-fit: contain; object-position: bottom; display: block; border-radius: 1em; }
-.me i { position: absolute; right: -.5em; top: -.6em; }
+.mine { position: absolute; left: calc(var(--l) + .6em); bottom: calc(var(--b) + .8em); width: 4.6em; height: 4.6em; border-radius: 1.3em; border: var(--line); box-shadow: 0 5px 0 var(--ink); z-index: 2; }
+.mine svg { width: 2.8em; height: 2.8em; }
+.tell { margin-left: .4em; } .tell svg { width: 1.3em; height: 1.3em; }
 .good { --side: #8fd0ff; } .evil { --side: #d49bf7; }
-.me { background: var(--side); }
+.mine { background: var(--gold); }
 
 .card { width: 7.4em; padding: .7em .4em .5em; border-radius: 1.2em; display: grid; justify-items: center; gap: .15em; font-size: 1.1em; position: relative; }
 .card svg { width: 3.9em; height: 3.9em; }
@@ -128,10 +128,10 @@ button:disabled { opacity: .55; cursor: default; }
 @keyframes turn { from { transform: perspective(900px) rotateY(90deg) scale(.8); } }
 .role .art { width: 100%; height: min(15em, 34vh); border: var(--line); border-radius: 1.4em; overflow: hidden; background: radial-gradient(circle at 50% 60%, #fff 0, var(--side) 62%); }
 .role.evil .art { background: radial-gradient(circle at 50% 60%, #ffc2d6 0, #8d3fd0 68%); }
-.role .art img { height: 100%; }
+.role .art img { width: 100%; height: 100%; object-fit: contain; }
 .role h2 { font-size: 2em; line-height: 1.15; }
 .role p { display: flex; align-items: center; gap: .3em; font-size: 1.1em; }
-.seen { display: flex; gap: .5em; flex-wrap: wrap; justify-content: center; }
+.seen { display: flex; gap: 1em; flex-wrap: wrap; justify-content: center; }
 .seen span:not(.face) { display: grid; justify-items: center; }
 .seen .evil .face { box-shadow: 0 0 0 .3em #ff3b4e; } .seen .magic .face { box-shadow: 0 0 0 .3em #b25cff; } .seen small { margin-top: .3em; font-size: .95em; }
 .role .big { margin-bottom: .35em; }

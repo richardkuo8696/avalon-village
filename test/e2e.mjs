@@ -17,7 +17,7 @@ async function person(name, viewport, touch) {
   return { name, page };
 }
 // 測試機沒有顯示卡：每秒只畫幾格，動畫時間照走
-const calm = (page) => page.evaluate(() => { window.world.fps = 5; window.world.maxStep = 0.4; window.world.ratio = 0.8; window.world.resize(); Object.defineProperty(window.world, 'lazy', { value: false, writable: false }); }).catch(() => {});
+const calm = (page) => page.evaluate(() => { window.world.fps = 5; window.world.maxStep = 0.4; window.world.ratio = 0.8; window.world.resize(); }).catch(() => {});
 const tap = (page, s) => page.evaluate((q) => { const el = document.querySelector(q); if (!el || el.disabled) return false; el.click(); return true; }, s).catch(() => false);
 const ready = async (page) => { await page.waitForFunction(() => window.world && !document.querySelector('#load:not(.done)'), null, { timeout: 60000 }); await calm(page); };
 const shot = (p, n) => p.page.screenshot({ path: `${OUT}/${n}.jpg`, type: 'jpeg', quality: 80 });

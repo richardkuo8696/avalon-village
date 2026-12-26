@@ -9,6 +9,7 @@ export const ROLE = {
   oberon: { name: '奧伯倫', tip: '你是壞人，但沒人認識你', say: '你是奧伯倫。你是壞人，可是同伴不認識你。' },
   minion: { name: '莫德雷德的爪牙', tip: '搞破壞，別被抓到', say: '你是莫德雷德的爪牙。發紅光的是同伴。偷偷搞破壞！' },
 };
+export const PRIVATE = { role: '偷偷看你是誰，不要給別人看！', lady: '噓！偷偷看答案。', last: '最後一關！刺客找梅林，好人找刺客！' };
 export const PLACE = { windmill: '風車', mine: '礦坑', church: '教堂', watermill: '水車', castle: '城堡' };
 
 export const GUIDE = [

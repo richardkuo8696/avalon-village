@@ -206,7 +206,7 @@ export function viewFor(s, pid) {
     lady: s.lady && { holder: s.lady.holder, past: s.lady.past, target: s.lady.target },
     reason: s.reason, winner: s.winner,
     myVote: s.votes[pid] ?? null, myCard: s.cards[pid] ?? null,
-    kill: end ? s.kill : null, killed: !!s.kill, guessed: Object.keys(s.guesses),
+    kill: end ? s.kill : null, killed: !!s.kill, guessed: end ? Object.keys(s.guesses) : pid in s.guesses ? [pid] : [], // 只有好人能猜，公開會洩漏陣營
     boss: null, roles: null, guesses: null, votes: null, ladySaw: null, role: null, sees: {},
   };
   if (s.phase === 'voteResult') v.votes = s.votes;

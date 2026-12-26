@@ -1,5 +1,5 @@
 // 把 Net 與 Host 接起來：對畫面來說，當房主和當客人用起來一模一樣。
-import { Net, newKeys } from './net.js';
+import { Net, newKeys, randomId } from './net.js';
 import { Host } from './host.js';
 
 const store = {
@@ -46,8 +46,10 @@ export class Session {
     this.asHost = this.rec.host;
     this.seq = this.rec.seq ?? 0;
     remember(this.code, this.rec);
+    this.tab = randomId(12); // 同一個身分只讓最新的分頁操作
+    store.set('avl-own:' + this.id, this.tab);
     this.net = new Net({ code: this.code, id: this.id, keys: this.rec.keys });
-    this.net.onStatus = (ok) => this.onStatus(ok);
+    this.net.onStatus = (ok) => { this.onStatus(ok); if (ok && !this.state) this.#hello(); };
     this.net.onRoom = (from, m) => this.#room(from, m);
     this.net.onPrivate = (from, m) => this.#private(from, m);
     await this.net.open();
@@ -67,17 +69,31 @@ export class Session {
       send: (pid, p) => (pid === this.id ? this.#take(structuredClone(p)) : this.net.private(pid, p)),
       save: (saved) => { this.rec.saved = saved; remember(this.code, this.rec); },
     });
-    this.hostTimer = setInterval(() => this.host.tick(), 400);
+    this.hostTimer = setInterval(() => { if (this.#owned()) this.host.tick(); }, 400);
     this.host.sync();
     this.#hello();
   }
 
-  #hello() { this.net.room({ t: 'hi', pk: this.rec.keys.pub, host: !!this.asHost, name: this.name, avatar: this.avatar }); }
+  #hello() { this.net.room({ t: 'hi', pk: this.rec.keys.pub, host: !!this.asHost, need: !this.hostId, name: this.name, avatar: this.avatar }); }
+
+  #owned() {
+    const own = store.get('avl-own:' + this.id);
+    if (!own || own === this.tab) return true;
+    this.#stop('moved');
+    return false;
+  }
+  #stop(why) {
+    clearInterval(this.beat);
+    clearInterval(this.hostTimer);
+    this.net.close();
+    this.onStatus(why);
+  }
 
   #tick() {
+    if (!this.#owned()) return;
     this.beats = (this.beats ?? 0) + 1;
     if (this.host) {
-      if (this.beats % 2 === 0) for (const p of this.host.players) if (!p.bot && p.id !== this.id) this.host.push(p.id);
+      if (this.beats % 2 === 0) for (const p of this.host.players) if (!p.bot) this.host.push(p.id);
       if (this.beats % 4 === 0) this.#hello();
     } else if (!this.state || Date.now() - this.lastState > 9000) this.#hello();
     else this.net.private(this.hostId, { t: 'hb' });
@@ -91,7 +107,8 @@ export class Session {
       if (this.host) {
         if (m.host) return;
         this.rec.pubs[from] = m.pk;
-        if (this.host.join(from, m)) this.host.push(from); else this.net.private(from, { t: 'full' });
+        if (m.need) this.#hello(); // 他還沒有房主的鑰匙，馬上給他
+        if (this.host.join(from, m)) this.host.push(from); else this.net.private(from, { t: this.host.banned.has(from) ? 'kicked' : 'full' });
       } else if (m.host && (!this.hostId || this.hostId === from)) {
         const first = !this.hostId;
         this.hostId = from;
@@ -107,14 +124,19 @@ export class Session {
     if (this.host) {
       if (m.t === 'bye') return this.host.leave(from);
       if (!this.host.hasPlayer(from)) return;
-      return this.host.handle(from, m);
+      this.host.handle(from, m);
+      this.host.tick(); // 房主分頁在背景時計時器會變慢，靠客人的訊息推動
+      return;
     }
     if (from !== this.hostId) return;
     if (m.t === 'state') this.#take(m);
     if (m.t === 'full') this.onStatus('full');
+    if (m.t === 'kicked') this.#stop('kicked');
   }
 
   #take(p) {
+    if (p.t !== 'state' || p.rev <= (this.rev ?? 0)) return; // 慢到的舊狀態不要
+    this.rev = p.rev;
     this.lastState = Date.now();
     this.queue = this.queue.filter((q) => q.seq > p.ack);
     this.state = p;
@@ -129,7 +151,7 @@ export class Session {
     this.queue.push({ t: 'act', seq: this.seq, a });
     this.#flush();
   }
-  #flush() { if (this.hostId && !this.host) for (const q of this.queue) this.net.private(this.hostId, q); }
+  #flush() { if (this.hostId && !this.host && this.queue.length) this.net.private(this.hostId, { t: 'acts', q: this.queue }); }
 
   emote(e, to = null) { this.net.room({ t: 'emote', e, to }); }
   signal(to, d) { this.net.room({ t: 'sig', to, d }); }
