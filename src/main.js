@@ -596,7 +596,7 @@ function setupSheet() {
 function menuSheet() {
   open(`<div class="menu">
     ${btn('guide', `${icon.help}<b>怎麼玩</b>`, 'opt')}
-    ${btn('pref', `${icon.note}<b>音樂</b><i class="sw"></i>`, `opt ${sound.music ? 'on' : ''}`, '', `data-k="music" aria-pressed="${sound.music}"`)}
+    ${btn('pref', `${icon.note}<b>背景音樂</b><i class="sw"></i>`, `opt ${sound.music ? 'on' : ''}`, '', `data-k="music" aria-pressed="${sound.music}"`)}
     ${btn('pref', `${icon.voice}<b>旁白</b><i class="sw"></i>`, `opt ${sound.voice ? 'on' : ''}`, '', `data-k="voice" aria-pressed="${sound.voice}"`)}
     ${btn('eco', `${icon.leaf}<b>省電</b><i class="sw"></i>`, `opt ${local.get('avl-eco', false) ? 'on' : ''}`, '', `aria-pressed="${local.get('avl-eco', false)}"`)}
     ${session && !session.solo ? btn('invite', `${icon.share}<b>邀請朋友</b>`, 'opt') : ''}

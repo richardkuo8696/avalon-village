@@ -1,9 +1,12 @@
 // 視訊與語音：每兩位玩家之間直接連線（WebRTC），畫面不經過任何伺服器。
 const ICE = { iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }] };
 
+const KINDS = ['audio', 'video'];
+
 /**
- * 每一對玩家由 id 較小的一方當「主辦」，只有主辦能開新的一輪連線（epoch）。
- * 所有訊號都帶著輪次，過期的一律丟掉；任何一方重新整理或斷線都能從下一輪接回來。
+ * 每一對玩家由 id 較小的一方當「主辦」，只有主辦會發出邀請，所以兩邊不會同時開口而互相卡住。
+ * 連線一開始就備好聲音和畫面兩條線，之後開關鏡頭或麥克風只是換上或拿下內容，不必重新協商。
+ * 訊號都帶著輪次（e），而且每次都送完整內容；掉了、重複或亂序都沒關係。
  */
 export class Calls {
   constructor({ me, signal, onStream }) {
@@ -14,8 +17,9 @@ export class Calls {
     this.epoch = 0;
     this.born = Date.now(); // 重新整理後會變大，對方就知道舊連線作廢
     this.known = new Map();
+    this.quiet = new Map();
     this.signal = (to, d) => signal(to, { ...d, i: this.born });
-    this.timer = setInterval(() => { for (const id of this.want) this.#ensure(id); }, 4000);
+    this.timer = setInterval(() => { for (const id of this.want) this.#check(id); }, 2000);
   }
 
   get mic() { return this.local.getAudioTracks()[0] ?? null; }
@@ -28,29 +32,48 @@ export class Calls {
     for (const id of [...this.peers.keys()]) if (!this.want.has(id)) this.#drop(id);
     for (const id of this.want) {
       if (old.has(id)) continue;
-      this.signal(id, { fresh: 1 });
-      this.#ensure(id);
+      this.quiet.set(id, 0);
+      this.#check(id);
     }
   }
 
   #owns(id) { return this.me < id; }
 
-  /** 我有開鏡頭或麥克風，就要和對方有連線。 */
-  #ensure(id) {
+  /** 還沒接上就繼續試；接不通太久就重來。 */
+  #check(id) {
     const p = this.peers.get(id);
     const st = p?.pc.connectionState;
-    if (st === 'failed' || (p && st !== 'connected' && Date.now() - p.born > 9000)) this.#drop(id); // 接太久，重來
-    else if (p) { if (p.pc.signalingState === 'have-local-offer' && Date.now() - p.offered > 3500) this.#say(id, p, { sdp: p.pc.localDescription }); return; }
-    if (!this.local.getTracks().length) return;
-    if (this.#owns(id)) this.#begin(id); else this.signal(id, { ask: 1 });
+    if (st === 'connected' || st === 'disconnected') return;
+    if (p && st !== 'failed' && Date.now() - p.born < 20000) { this.#tell(id, p); return; }
+    this.#drop(id);
+    const mine = this.local.getTracks().length > 0;
+    if (mine && this.#owns(id)) { this.#begin(id); return; }
+    const n = this.quiet.get(id) ?? 0; // 自己沒開鏡頭時，打幾次招呼就好
+    if (!mine && n >= 5) return;
+    this.quiet.set(id, n + 1);
+    this.#hello(id);
   }
+
+  /** 「我這邊沒有和你的連線」；w 表示我有畫面或聲音要給你。 */
+  #hello(id) { this.signal(id, { hi: 1, w: this.local.getTracks().length > 0 }); }
+
   #begin(id) {
     this.#drop(id);
     this.epoch = Math.max(Date.now(), this.epoch + 1);
     const p = this.#peer(id, this.epoch);
-    this.#say(id, p, { start: 1 });
+    p.lines = KINDS.map((k) => p.pc.addTransceiver(k, { direction: 'sendrecv' }));
+    this.#run(p, async () => { await this.#attach(p); await p.pc.setLocalDescription(); this.#tell(id, p); });
   }
-  #say(id, p, d) { if (d.sdp) p.offered = Date.now(); this.signal(id, { ...d, e: p.e }); }
+
+  #tell(id, p) {
+    const sdp = p.pc.localDescription;
+    if (sdp) this.signal(id, { e: p.e, sdp, ice: p.ice });
+  }
+
+  /** 同一條連線的動作一個一個來。 */
+  #run(p, job) {
+    p.jobs = p.jobs.then(() => p.pc.signalingState !== 'closed' && job()).catch((e) => { if (p.pc.signalingState !== 'closed') console.warn('視訊協商失敗', e); });
+  }
 
   async toggle(kind) {
     if (this.busy) return; // 還在問權限時又點一次
@@ -63,10 +86,7 @@ export class Calls {
     if (old) {
       old.stop();
       this.local.removeTrack(old);
-      for (const p of this.peers.values()) {
-        const s = p.pc.getSenders().find((x) => x.track === old);
-        if (s) p.pc.removeTrack(s);
-      }
+      this.#refresh();
       return;
     }
     const got = await navigator.mediaDevices.getUserMedia(kind === 'audio'
@@ -74,75 +94,85 @@ export class Calls {
       : { video: { width: { ideal: 320 }, height: { ideal: 320 }, frameRate: { ideal: 15, max: 20 }, facingMode: 'user' } });
     const track = got.getTracks()[0];
     this.local.addTrack(track);
-    for (const p of this.peers.values()) this.#attach(p);
-    for (const id of this.want) this.#ensure(id);
+    this.#refresh();
+    for (const id of this.want) if (!this.peers.has(id)) this.#check(id);
   }
 
-  #attach(p) {
-    for (const t of this.local.getTracks()) {
-      if (p.pc.getSenders().some((s) => s.track === t)) continue;
-      const s = p.pc.addTrack(t, this.local);
-      if (t.kind !== 'video') continue;
-      const q = s.getParameters();
-      if (!q.encodings?.length) q.encodings = [{}];
-      q.encodings[0].maxBitrate = this.want.size > 5 ? 90000 : 180000; // 人多時省頻寬
-      s.setParameters(q).catch(() => {});
-    }
+  #refresh() { for (const p of this.peers.values()) this.#run(p, () => this.#attach(p)); }
+
+  /** 把目前的鏡頭和麥克風放上線，並告訴對方哪些是開著的。 */
+  async #attach(p) {
+    if (!p.lines) return;
+    const now = [this.mic, this.cam];
+    await Promise.all(p.lines.map((l, i) => l.sender.track === now[i] ? null : l.sender.replaceTrack(now[i])));
+    this.#state(p);
+  }
+  #state(p) { if (p.chan.readyState === 'open') p.chan.send(JSON.stringify([!!this.mic, !!this.cam])); }
+
+  #limit(p) {
+    const s = p.lines[1].sender;
+    const q = s.getParameters();
+    if (!q.encodings?.length) return;
+    q.encodings[0].maxBitrate = this.want.size > 5 ? 90000 : 180000; // 人多時省頻寬
+    s.setParameters(q).catch(() => {});
   }
 
   #peer(id, e) {
     const pc = new RTCPeerConnection(ICE);
-    const p = { pc, e, born: Date.now(), offered: 0, polite: !this.#owns(id), making: false, ignore: false, ice: [], early: [], stream: new MediaStream() };
+    const p = { pc, e, born: Date.now(), ice: [], lines: null, jobs: Promise.resolve(), stream: new MediaStream() };
+    p.chan = pc.createDataChannel('on', { negotiated: true, id: 0 });
     this.peers.set(id, p);
-    pc.onnegotiationneeded = async () => {
-      try { p.making = true; await pc.setLocalDescription(); this.#say(id, p, { sdp: pc.localDescription }); } catch { /* 下次再談 */ } finally { p.making = false; }
+    p.chan.onopen = () => { this.#state(p); this.#limit(p); };
+    p.chan.onmessage = ({ data }) => {
+      const on = JSON.parse(data);
+      p.lines.forEach(({ receiver: { track } }, i) => {
+        if (on[i]) p.stream.addTrack(track); else p.stream.removeTrack(track);
+        track.onunmute = track.onmute = track.onended = () => this.onStream(id, p.stream);
+      });
+      this.onStream(id, p.stream);
     };
     pc.onicecandidate = ({ candidate }) => {
       if (!candidate) return;
       p.ice.push(candidate);
       clearTimeout(p.iceTimer);
-      p.iceTimer = setTimeout(() => this.#say(id, p, { ice: p.ice.splice(0) }), 150);
+      p.iceTimer = setTimeout(() => this.#tell(id, p), 150);
     };
-    pc.ontrack = ({ track }) => {
-      p.stream.getTracks().filter((t) => t.kind === track.kind).forEach((t) => p.stream.removeTrack(t));
-      p.stream.addTrack(track);
-      const tell = () => this.onStream(id, p.stream);
-      track.onunmute = tell;
-      track.onmute = tell;
-      track.onended = tell;
-      tell();
-    };
-    this.#attach(p);
+    pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') this.#check(id); };
     return p;
   }
 
-  async signalIn(from, d) {
+  signalIn(from, d) {
     if (!this.want.has(from) || !d) return;
     const last = this.known.get(from);
     if (d.i < last) return; // 對方重新整理前的訊號
     this.known.set(from, d.i);
     if (last && d.i > last) this.#drop(from);
     let p = this.peers.get(from);
-    if (d.fresh) { if (p && Date.now() - p.born > 3500) this.#drop(from); this.#ensure(from); return; }
-    if (d.ask) { if (this.#owns(from) && !(p && Date.now() - p.born < 3500)) this.#begin(from); return; }
-    if (this.#owns(from)) { if (!p || d.e !== p.e) return; } else if (!p || d.e > p.e) { this.#drop(from); p = this.#peer(from, d.e); } else if (d.e < p.e) return;
-    const { pc } = p;
-    try {
-      if (d.sdp) {
-        const offer = d.sdp.type === 'offer';
-        if (!offer && pc.signalingState !== 'have-local-offer') return; // 重複的回覆
-        p.ignore = offer && !p.polite && (p.making || pc.signalingState !== 'stable');
-        if (p.ignore) return;
+    if (d.hi) {
+      if (p && Date.now() - p.born < 3500) return; // 邀請可能還在路上
+      this.#drop(from);
+      if (!this.#owns(from)) { if (this.local.getTracks().length) this.#hello(from); } else if (d.w || this.local.getTracks().length) this.#begin(from);
+      return;
+    }
+    if (!d.sdp) return;
+    if (this.#owns(from)) { if (d.e !== p?.e) return; } else {
+      if (d.e < p?.e) return;
+      if (d.e !== p?.e) { this.#drop(from); p = this.#peer(from, d.e); }
+    }
+    this.#run(p, async () => {
+      const { pc } = p;
+      if (!pc.remoteDescription) {
         await pc.setRemoteDescription(d.sdp);
-        for (const c of p.early.splice(0)) await pc.addIceCandidate(c).catch(() => {});
-        if (offer) { await pc.setLocalDescription(); this.#say(from, p, { sdp: pc.localDescription }); }
-      } else if (d.ice) {
-        for (const c of d.ice) {
-          if (!pc.remoteDescription) p.early.push(c);
-          else await pc.addIceCandidate(c).catch(() => {});
+        if (d.sdp.type === 'offer') {
+          p.lines = pc.getTransceivers();
+          p.lines.forEach((l) => { l.direction = 'sendrecv'; });
+          await this.#attach(p);
+          await pc.setLocalDescription();
+          this.#tell(from, p);
         }
       }
-    } catch (e) { console.warn('視訊協商失敗', e); }
+      for (const c of d.ice ?? []) await pc.addIceCandidate(c).catch(() => {});
+    });
   }
 
   #drop(id) {

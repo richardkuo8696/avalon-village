@@ -35,6 +35,8 @@ npm run build    # 輸出到 docs/，GitHub Pages 直接使用
 
 多人連線測試：開著 `npx vite --port 5199` 與 `node test/broker.mjs 9001`，再執行 `CHROME=/path/to/chrome node test/e2e.mjs`。
 
+正式版兩人對戰測試：`npm run build` 後，開著 `node test/broker.mjs 9001`，執行 `CHROME=/path/to/chrome node test/duo.mjs`。
+
 | 檔案 | 用途 |
 | --- | --- |
 | `src/engine.js` | 規則引擎 |
