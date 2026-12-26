@@ -175,7 +175,7 @@ export class World {
       ['trees_A_medium', -10.2, 1, 2, 0.8], ['trees_B_medium', 10.2, 1.2, 0.6, 0.8],
       ['building_grain', -7.7, -1.7, 0, 0.001], ['tent', -4.6, 6.9, 0.7, 1.5], ['tent', 5.2, 7.2, -0.7, 1.5],
       ['barrel', -7.2, 1.4, 0, 1.6], ['barrel', -7.4, 0.9, 0, 1.6], ['crate_A_big', 7.3, 1.2, 0.4, 1.6], ['crate_long_A', 7.2, 3.4, 1.2, 1.7], ['crate_long_B', -7, 3.4, -1.1, 1.7],
-      ['wheelbarrow', -5.2, -4.8, 2.2, 1.6], ['resource_lumber', 5.2, -5.4, 0.5, 1.5], ['weaponrack', 5.8, 5.9, 2.4, 1.8], ['sack', 6.9, 0.7, 1, 2],
+      ['barrel', -4.9, -4.6, 0, 1.6], ['barrel', -4.45, -4.75, 0.6, 1.4], ['resource_lumber', 5.2, -5.4, 0.5, 1.5], ['weaponrack', 5.8, 5.9, 2.4, 1.8], ['sack', 6.9, 0.7, 1, 2],
       ['rock_single_C', -4.4, 7.8, 0, 1.6], ['rock_single_D', 3.6, 8.1, 0, 1.7], ['rock_single_A', 9.2, 5, 0, 2],
     ];
     for (let i = 0; i < 11; i++) { // 小樹點綴外圈
@@ -205,7 +205,9 @@ export class World {
       g.userData.place = i;
       this.scene.add(g);
       const spin = [];
-      inner.traverse((o) => { if (/windmill_top|wheel/.test(o.name) && !spin.some((x) => x.o === o.parent)) spin.push({ o, axis: /windmill/.test(o.name) ? 'y' : 'x' }); });
+      // 只轉葉片和水輪，不能連屋頂一起轉
+      inner.traverse((o) => { if (/windmill_top_fan|watermill_wheel/.test(o.name)) spin.push({ o, speed: /windmill/.test(o.name) ? 0.9 : 0.7 }); });
+      if (d.key === 'watermill') inner.add(pond());
       return { ...d, group: g, mat, spin, pos: new THREE.Vector3(d.at[0], 0, d.at[1]) };
     });
 
@@ -693,7 +695,7 @@ export class World {
     }
     this.places.forEach((p, i) => {
       p.kick = Math.max(0, (p.kick ?? 0) - dt * 2.5);
-      for (const x of p.spin) x.o.rotateOnAxis(x.axis === 'y' ? AXIS_Z : AXIS_X, dt * (1 + p.kick * 2.5) * (x.axis === 'y' ? 0.9 : 0.7));
+      for (const x of p.spin) x.o.rotateOnAxis(AXIS_Z, dt * (1 + p.kick * 2.5) * x.speed);
       if (this.placeState[i] === false && Math.random() < dt * 3) this.fx.burst(p.pos.clone().setY(p.h * 0.75), { n: 1, color: '#5b3a78', speed: 0.3, size: 0.8, life: 2.2, up: 0.9 });
       if (this.placeState[i] === true && Math.random() < dt * 4) this.fx.burst(p.pos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 1.8, Math.random() * p.h, 0.7)), { n: 1, color: '#ffe27a', speed: 0.15, size: 0.17, life: 1.4, up: 0.4 });
     });
@@ -774,11 +776,37 @@ export class World {
 const V1 = new THREE.Vector3();
 const V2 = new THREE.Vector3();
 const V3 = new THREE.Vector3();
+/** 水輪下面的小水池：白邊加藍色水面。 */
+function pond() {
+  const pos = [];
+  const col = [];
+  const c = new THREE.Color();
+  const disc = (r, y, color) => {
+    c.set(color);
+    for (let i = 0; i < 28; i++) {
+      for (const a of [null, (i + 1) / 28 * TAU, i / 28 * TAU]) {
+        const k = a === null ? 0 : r * (1 + 0.05 * Math.sin(a * 3 + 1));
+        pos.push(Math.cos(a ?? 0) * k * 0.86, y, Math.sin(a ?? 0) * k * 0.44);
+        col.push(c.r, c.g, c.b);
+      }
+    }
+  };
+  disc(1, 0.024, '#ffffff');
+  disc(0.9, 0.034, '#4aa8f0');
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.computeVertexNormals();
+  const m = new THREE.Mesh(g, toon({ vertexColors: true }));
+  m.receiveShadow = true;
+  m.position.z = -0.12;
+  return m;
+}
+
 const RAY = new THREE.Raycaster();
 const GROUND = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 const C1 = new THREE.Color();
 const C2 = new THREE.Color();
-const AXIS_X = new THREE.Vector3(1, 0, 0);
 const AXIS_Z = new THREE.Vector3(0, 0, 1);
 const RING = new THREE.RingGeometry(0.37, 0.47, 36).rotateX(-Math.PI / 2).translate(0, 0.015, 0);
 const BLOB = new THREE.PlaneGeometry(1.35, 1.35).rotateX(-Math.PI / 2);
