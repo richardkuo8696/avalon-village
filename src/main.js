@@ -3,6 +3,7 @@ import { World, PLACES } from './world.js';
 import { AVATARS, CAST } from './cast.js';
 import { Session } from './session.js';
 import { Calls } from './rtc.js';
+import { oneWindow } from './gate.js';
 import { clip } from './clip.js';
 import { Night } from './night.js';
 import { randomId } from './net.js';
@@ -41,6 +42,8 @@ let online = false;
 
 // 會洩漏身分的旁白只在自己練習時唸；大家坐在一起時，每支手機都說一樣的話
 const secret = (mine, all) => speak(session.solo ? mine : all);
+const win = oneWindow('avl-window', () => syncTags(true));
+const hearing = () => sound.friends && win.active;
 const refreshCalls = () => calls?.roster(S.players.filter((x) => !x.bot && x.on).map((x) => x.id));
 const P = (id) => S.players.find((p) => p.id === id) ?? { id, name: '村民', avatar: 0 };
 const myId = () => session?.id;
@@ -93,6 +96,8 @@ async function enter(asHost, solo = false) {
     signal: (to, d) => session.signal(to, d),
     onStream: (id, s) => { if (s) streams.set(id, s); else streams.delete(id); syncTags(true); },
     audio,
+    hearing,
+    active: () => win.active,
     onLost: () => { toast('麥克風或鏡頭停了，再按一次就好'); setTalking(!!calls.mic); syncTags(true); render(); },
   });
   if (!asHost && !solo && !session.host) setInterval(() => document.body.classList.toggle('nohost', !!S && !session.over && Date.now() - session.lastState > 13000), 2000);
@@ -590,7 +595,7 @@ function syncTags(mediaChanged) {
       const s = id === myId() ? calls?.local : streams.get(id);
       const live = s?.getVideoTracks().some((x) => x.readyState === 'live' && !x.muted);
       t.el.classList.toggle('live', !!live);
-      t.video.muted = id === myId() || !sound.friends;
+      t.video.muted = id === myId() || !hearing();
       if (s && t.video.srcObject !== s) t.video.srcObject = s;
       if (!s) t.video.srcObject = null;
       if (s) t.video.play().catch(() => {});
@@ -601,7 +606,7 @@ function syncTags(mediaChanged) {
   for (const [id, s] of streams) { // 旁觀的朋友沒有座位，還是要聽得到聲音
     if (ids.includes(id)) continue;
     const a = extra.get(id) ?? extra.set(id, new Audio()).get(id);
-    a.muted = !sound.friends;
+    a.muted = !hearing();
     if (a.srcObject !== s) { a.srcObject = s; a.play().catch(() => {}); }
   }
 }
