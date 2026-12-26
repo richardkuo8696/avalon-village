@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { loadGLB, makeActor, AVATARS, CAST } from './cast.js';
 import { toon, outline } from './toon.js';
+import { Show } from './show.js';
 import { Particles, makeDragon, makeSky, makeBeam, makeRainbow, makeWaterfall, glowTexture } from './fx.js';
 
 const TAU = Math.PI * 2;
@@ -36,8 +37,9 @@ export class World {
     this.camera = new THREE.PerspectiveCamera(42, 1, 0.1, 200);
     this.actors = new Map();
     this.tweens = new Set();
-    this.mood = { night: 0, evil: 0 };
-    this.moodTo = { night: 0, evil: 0 };
+    this.mood = { night: 0, evil: 0, dusk: 0 };
+    this.moodTo = { night: 0, evil: 0, dusk: 0 };
+    this.glow = 0;
     this.shot = 'table';
     this.camPos = new THREE.Vector3(0, 7, 15);
     this.camLook = new THREE.Vector3(0, 0.5, -1);
@@ -75,6 +77,7 @@ export class World {
     this.beam = makeBeam();
     this.rainbow = makeRainbow();
     s.add(this.beam.mesh, this.rainbow.mesh);
+    this.show = new Show(this);
     this.renderer.shadowMap.needsUpdate = true;
     this.resize();
     addEventListener('resize', () => this.resize());
@@ -329,10 +332,26 @@ export class World {
       if (s.fresh || snap) {
         s.actor.root.position.copy(s.home);
         this.#face(s, new THREE.Vector3(0, 0, 0));
-        if (s.fresh) { this.fx.burst(s.home.clone().setY(0.6), { n: 14, color: AVATARS[p.avatar].color, speed: 1.4, size: 0.16, life: 0.7 }); s.actor.play('Jump_Full_Short', { once: true }); s.fresh = false; }
+        if (s.fresh) { s.fresh = false; this.#drop(s, i, AVATARS[p.avatar].color); }
       } else if (s.actor.root.position.distanceTo(s.home) > 0.05) this.#walk(s, s.home, 0.6).then(() => this.#face(s, new THREE.Vector3()));
     });
   }
+  /** 新朋友從天而降，落地時揚起一圈光。 */
+  #drop(s, i, color) {
+    const token = (s.walk = {});
+    const r = s.actor.root;
+    const y = s.home.y;
+    if (this.calm) return;
+    r.position.y = y + 9;
+    this.tween(0.75 + i * 0.09, (t) => { if (s.walk === token) r.position.y = y + 9 * (1 - t); }, (t) => Math.max(0, (t * (0.75 + i * 0.09) - i * 0.09) / 0.75) ** 2).then(() => {
+      if (s.walk !== token || !s.actor) return;
+      this.show.wave(s.home.clone(), color, 1.3, 0.7);
+      this.fx.burst(s.home.clone().setY(0.35), { n: 14, color, speed: 1.6, size: 0.17, life: 0.7 });
+      s.actor.play('Jump_Full_Short', { once: true });
+    });
+  }
+  fallen(id) { for (const [k, s] of this.actors) s.fallen = k === id; }
+  face(id, to) { const s = this.actors.get(id); if (s?.actor) this.#face(s, to); }
   #face(s, to) { const p = s.actor.root.position; s.yaw = Math.atan2(to.x - p.x, to.z - p.z); }
 
   #walk(s, to, sec, clip = 'Running_A') {
@@ -382,7 +401,58 @@ export class World {
       s.aura.material.color.set(color);
     }
   }
-  setChosen(ids) { for (const [id, s] of this.actors) s.chosen = ids.includes(id); }
+  setChosen(ids) {
+    for (const [id, s] of this.actors) {
+      const on = ids.includes(id);
+      if (!!s.chosen === on) continue;
+      s.chosen = on;
+      if (!s.actor || !s.home || s.away) continue;
+      const to = s.home.clone(); // 被選上就往圓桌站前一步
+      if (on) { to.x *= 0.84; to.z *= 0.84; }
+      this.#walk(s, to, 0.35, 'Walking_A').then(() => { if (!s.away) this.#face(s, new THREE.Vector3()); });
+    }
+  }
+  /** 大家坐下來睡覺，或站起來。 */
+  sleep(on, only = null) {
+    for (const [id, s] of this.actors) {
+      if (!s.actor || (only && !only.includes(id))) continue;
+      s.actor.rest = on ? 'Sit_Floor_Idle' : 'Unarmed_Idle';
+      s.actor.play(s.actor.rest);
+    }
+  }
+  /** 天亮時，大家抓到的螢火蟲一起飛上天。 */
+  fireflies(n) {
+    for (let i = 0; i < Math.min(90, n * 2 + 12); i++) this.fx.burst(new THREE.Vector3((Math.random() - 0.5) * 7, 0.4 + Math.random(), (Math.random() - 0.5) * 6), { n: 1, color: i % 3 ? '#e6ff6b' : '#ffd84d', speed: 0.7, size: 0.2, life: 3, up: 1.6 + Math.random() * 1.6 });
+  }
+  swordGlow(v) { this.glow = v; }
+  /** 房子開心地彈一下。 */
+  bounce(i, k = 0.1) {
+    const p = this.places[i];
+    p.kick = 5;
+    this.tween(0.7, (t) => p.group.scale.set(p.scale * (1 - Math.sin(t * Math.PI * 3) * k * 0.6 * (1 - t)), p.scale * (1 + Math.sin(t * Math.PI * 3) * k * (1 - t)), p.scale * (1 - Math.sin(t * Math.PI * 3) * k * 0.6 * (1 - t))), (t) => t);
+  }
+  /** 點到村莊：房子會彈，地面會冒花。回傳點到什麼。 */
+  poke(x, y) {
+    let hit = -1;
+    let min = 0.1 * Math.min(this.w, this.h) + 16;
+    this.places.forEach((p, i) => {
+      V1.copy(p.pos).setY(p.h * 0.45).project(this.camera);
+      const d = Math.hypot((V1.x * 0.5 + 0.5) * this.w - x, (-V1.y * 0.5 + 0.5) * this.h - y);
+      if (V1.z < 1 && d < min) { min = d; hit = i; }
+    });
+    if (hit >= 0) {
+      const p = this.places[hit];
+      this.bounce(hit, 0.16);
+      for (const c of ['#ffd34d', '#ff7aa8', '#6fd0ff']) this.fx.burst(p.pos.clone().setY(p.h), { n: 7, color: c, speed: 1.8, size: 0.17, life: 1, up: 1.2 });
+      return 'place';
+    }
+    RAY.setFromCamera(V1.set((x / this.w) * 2 - 1, 1 - (y / this.h) * 2, 0), this.camera);
+    const at = RAY.ray.intersectPlane(GROUND, V2);
+    if (!at || Math.hypot(at.x, at.z + 1.6) > 11) return null;
+    this.show.wave(at.clone(), '#fff2b0', 0.9, 0.6);
+    this.fx.burst(at.clone().setY(0.2), { n: 8, color: ['#ff9ac8', '#ffe27a', '#9be87a', '#8fd6ff'][Math.floor(Math.random() * 4)], speed: 1, size: 0.16, life: 0.9, up: 1.3 });
+    return 'ground';
+  }
 
   /** 結局：每個人變回真正的身分。 */
   async unmask(roles) {
@@ -401,6 +471,8 @@ export class World {
       s.role = roles[id];
       s.look = null; // 下一局重建原本的頭像
       this.scene.add(actor.root);
+      this.show.wave(actor.root.position.clone(), look.glow, 1.6, 0.8);
+      actor.play(s.fallen ? 'Death_A' : 'Taunt', s.fallen ? { hold: true } : { once: true });
       this.fx.burst(actor.root.position.clone().setY(0.7), { n: 26, color: look.glow, speed: 2, size: 0.2, life: 0.9 });
       await wait(260);
     }
@@ -411,7 +483,25 @@ export class World {
   setShot(shot) { this.shot = shot; }
   #shotTarget(pos, look) {
     const pt = this.portrait;
-    if (typeof this.shot === 'number' || this.shot?.wide !== undefined) {
+    if (this.shot?.follow !== undefined) { // 跟在隊伍後面走
+      const p = this.places[this.shot.follow];
+      let n = 0;
+      look.set(0, 0, 0);
+      for (const s of this.actors.values()) if (s.away && s.actor) { look.add(s.actor.root.position); n++; }
+      if (n) look.divideScalar(n); else look.copy(p.pos);
+      const back = V3.copy(p.pos).setY(0).normalize().negate();
+      pos.copy(look).addScaledVector(back, pt ? 6.2 : 4.6).setY(pt ? 4.6 : 3.1);
+      look.lerp(p.pos, 0.35).setY(0.9);
+    } else if (this.shot?.duel) { // 刺客與目標的側面
+      const [a, b] = this.shot.duel;
+      const mid = look.addVectors(a, b).multiplyScalar(0.5);
+      const d = V3.subVectors(b, a);
+      const len = d.length();
+      const side = d.set(-d.z, 0, d.x).normalize();
+      if (side.z < 0) side.negate();
+      pos.copy(mid).addScaledVector(side, (pt ? 5.4 : 2.6) + len * (pt ? 1.15 : 0.62)).setY(pt ? 3.4 : 2.5);
+      look.setY(0.8);
+    } else if (typeof this.shot === 'number' || this.shot?.wide !== undefined) {
       const wide = this.shot.wide !== undefined;
       const p = this.places[wide ? this.shot.wide : this.shot];
       const f = new THREE.Vector3(Math.sin(p.rot), 0, Math.cos(p.rot));
@@ -442,7 +532,7 @@ export class World {
   setMood(m) { Object.assign(this.moodTo, m); }
 
   /** 依照任務結果替村莊上色：成功發光、失敗焦黑。 */
-  setResults(results) {
+  setResults(results, quiet = false) {
     this.places.forEach((p, i) => {
       const st = results[i] === undefined ? null : results[i];
       if (this.placeState[i] === st) return;
@@ -450,6 +540,7 @@ export class World {
       p.mat.color.set(st === false ? '#6d5a80' : '#ffffff');
       p.mat.emissive.set(st === true ? '#5a3c00' : st === false ? '#1c0030' : '#000000');
     });
+    this.show.setSigils(results, quiet);
   }
 
   async triumph(i) {
@@ -516,13 +607,14 @@ export class World {
   endFinale() {
     this.endToken = this.maskToken = this.flight = null;
     this.placeState = [];
+    this.show.reset();
     this.dragon.hide();
     this.beam.hide();
     this.rainbow.hide();
     this.sword.position.y = 1.28;
     this.sword.rotation.y = 0;
     this.swordMat.emissiveIntensity = 0.35;
-    for (const s of this.actors.values()) { s.role = null; s.away = false; }
+    for (const s of this.actors.values()) { s.role = null; s.away = s.fallen = false; if (s.actor) s.actor.rest = 'Unarmed_Idle'; }
   }
 
   // ---------- 迴圈 ----------
@@ -556,7 +648,7 @@ export class World {
       if (dt < 1 / lazy - 0.004) return;
       last = t;
       this.update(Math.min(dt, this.maxStep ?? 0.1));
-      this.renderer.render(this.scene, this.camera);
+      if (!this.asleep) this.renderer.render(this.scene, this.camera);
       // 量每一格的間隔：跟不上就降解析度，讓手機維持涼爽
       const target = 1 / lazy;
       if (dt > target * 1.6 && dt < 0.5) slow++; else quick++;
@@ -583,7 +675,9 @@ export class World {
     const k = 1 - Math.exp(-dt * 1.6);
     this.mood.night = lerp(this.mood.night, this.moodTo.night, k);
     this.mood.evil = lerp(this.mood.evil, this.moodTo.evil, k);
+    this.mood.dusk = lerp(this.mood.dusk, this.moodTo.dusk, k * 0.6);
     this.#light();
+    if (this.glow > 0.01) { this.glow *= Math.exp(-dt * 1.4); this.swordMat.emissiveIntensity = 0.35 + this.glow; }
 
     for (const s of this.actors.values()) {
       if (!s.actor) continue;
@@ -598,7 +692,8 @@ export class World {
       if (s.aura) { s.aura.position.set(r.position.x, 0.75, r.position.z - 0.25); s.aura.material.opacity = 0.82 + Math.sin(this.time * 3) * 0.18; }
     }
     this.places.forEach((p, i) => {
-      for (const x of p.spin) x.o.rotateOnAxis(x.axis === 'y' ? AXIS_Z : AXIS_X, dt * (x.axis === 'y' ? 0.9 : 0.7));
+      p.kick = Math.max(0, (p.kick ?? 0) - dt * 2.5);
+      for (const x of p.spin) x.o.rotateOnAxis(x.axis === 'y' ? AXIS_Z : AXIS_X, dt * (1 + p.kick * 2.5) * (x.axis === 'y' ? 0.9 : 0.7));
       if (this.placeState[i] === false && Math.random() < dt * 3) this.fx.burst(p.pos.clone().setY(p.h * 0.75), { n: 1, color: '#5b3a78', speed: 0.3, size: 0.8, life: 2.2, up: 0.9 });
       if (this.placeState[i] === true && Math.random() < dt * 4) this.fx.burst(p.pos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 1.8, Math.random() * p.h, 0.7)), { n: 1, color: '#ffe27a', speed: 0.15, size: 0.17, life: 1.4, up: 0.4 });
     });
@@ -608,7 +703,9 @@ export class World {
     }
     this.clouds.forEach((c, i) => { c.position.x += dt * (0.12 + i * 0.04); if (c.position.x > 24) c.position.x = -24; });
     this.cloudSea.rotation.y += dt * 0.004;
-    this.halo.material.opacity = 0.35 + Math.sin(this.time * 2) * 0.12;
+    this.halo.material.opacity = Math.min(1, 0.35 + Math.sin(this.time * 2) * 0.12 + this.glow * 0.4);
+    this.halo.scale.setScalar(1.9 + this.glow * 1.4);
+    this.show.update(dt, this.time);
     this.waterfall.update(this.time);
     this.beam.update(dt, this.time);
     this.rainbow.update(dt);
@@ -632,15 +729,15 @@ export class World {
   }
 
   #light() {
-    const { night, evil } = this.mood;
-    this.sky.set(night, evil, this.time);
-    C1.set('#ffe6b8').lerp(C2.set('#8fb0ff'), night).lerp(C2.set('#ff9ac0'), evil * 0.6);
+    const { night, evil, dusk } = this.mood;
+    this.sky.set(night, evil, this.time, dusk);
+    C1.set('#ffe6b8').lerp(C2.set('#ff9d5c'), dusk * 0.75).lerp(C2.set('#8fb0ff'), night).lerp(C2.set('#ff9ac0'), evil * 0.6);
     this.sun.color.copy(C1);
     this.sun.intensity = lerp(2.7, 1.1, Math.max(night, evil * 0.5));
-    C1.set('#dff2ff').lerp(C2.set('#6f7fd8'), night).lerp(C2.set('#c08adf'), evil * 0.6);
+    C1.set('#dff2ff').lerp(C2.set('#ffd9c4'), dusk * 0.7).lerp(C2.set('#6f7fd8'), night).lerp(C2.set('#c08adf'), evil * 0.6);
     this.hemi.color.copy(C1);
     this.hemi.intensity = lerp(1.9, 1.35, night);
-    C1.set('#bfe4ff').lerp(C2.set('#232a63'), night).lerp(C2.set('#6a2f6e'), evil * 0.75);
+    C1.set('#bfe4ff').lerp(C2.set('#ffc09a'), dusk * 0.8).lerp(C2.set('#232a63'), night).lerp(C2.set('#6a2f6e'), evil * 0.75);
     this.scene.fog.color.copy(C1);
   }
 
@@ -676,6 +773,9 @@ export class World {
 
 const V1 = new THREE.Vector3();
 const V2 = new THREE.Vector3();
+const V3 = new THREE.Vector3();
+const RAY = new THREE.Raycaster();
+const GROUND = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 const C1 = new THREE.Color();
 const C2 = new THREE.Color();
 const AXIS_X = new THREE.Vector3(1, 0, 0);

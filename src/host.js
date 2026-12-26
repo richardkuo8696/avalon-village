@@ -1,5 +1,5 @@
 // 房主：保管唯一的真實狀態，把每個人「可以看到的部分」分別送出去。
-import { createGame, act, advance, viewFor, waitingFor, isGood, MIN_PLAYERS, MAX_PLAYERS, DEFAULT_OPTIONS } from './engine.js';
+import { createGame, act, advance, viewFor, waitingFor, nightMs, isGood, MIN_PLAYERS, MAX_PLAYERS, DEFAULT_OPTIONS } from './engine.js';
 import { botAction } from './bots.js';
 import { clip } from './clip.js';
 
@@ -15,7 +15,7 @@ export class Host {
     this.rng = rng;
     this.speed = speed;
     this.players = saved?.players ?? [{ id, name, avatar }];
-    this.options = saved?.options ?? { ...DEFAULT_OPTIONS };
+    this.options = { ...DEFAULT_OPTIONS, ...saved?.options };
     this.game = saved?.game ?? null;
     this.stars = saved?.stars ?? {};
     this.round = saved?.round ?? 0;
@@ -152,7 +152,7 @@ export class Host {
     const g = this.game;
     if (this.dueStep !== g.step) {
       this.dueStep = g.step;
-      const ms = { voteResult: 5200, questResult: 9500 + g.team.length * 1300, ladyResult: 6500 }[g.phase];
+      const ms = { voteResult: 5200, questResult: 9500 + g.team.length * 1300, ladyResult: 6500, night: g.phase === 'night' ? nightMs(g) + 400 : 0 }[g.phase];
       this.due = ms ? now + ms : null;
       this.think = {};
     }

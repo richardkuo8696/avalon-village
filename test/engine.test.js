@@ -7,7 +7,7 @@ const ids = (n) => Array.from({ length: n }, (_, i) => 'p' + i);
 const rngOf = (seed) => () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 32; };
 const by = (s, role) => s.order.find((id) => s.roles[id] === role);
 const all = (s, f) => s.order.reduce((x, id) => act(x, id, f(id)), s);
-const start = (n, o) => all(createGame(ids(n), o, rngOf(n)), () => ({ type: 'ready' }));
+const start = (n, o) => advance(all(createGame(ids(n), o, rngOf(n)), () => ({ type: 'ready' })));
 const propose = (s, team) => { const l = s.order[s.leader]; for (const id of team) s = act(s, l, { type: 'pick', id }); return act(s, l, { type: 'propose' }); };
 const vote = (s, yes) => all(s, () => ({ type: 'vote', yes }));
 function quest(s, fails) {
@@ -135,7 +135,7 @@ test('給玩家的畫面不洩漏別人的身分、投票與任務牌', () => {
   let s = createGame(ids(7), {}, rngOf(9));
   const blob = (id) => JSON.stringify({ ...viewFor(s, id), role: null, roleSet: null, sees: null, options: null });
   for (const id of s.order) assert.ok(!/merlin|assassin|morgana|percival|minion|loyal/.test(blob(id)));
-  s = all(s, () => ({ type: 'ready' }));
+  s = advance(all(s, () => ({ type: 'ready' })));
   s = propose(s, s.order.slice(0, 2));
   s = act(s, 'p0', { type: 'vote', yes: false });
   assert.equal(viewFor(s, 'p1').votes, null);
@@ -176,4 +176,19 @@ test('每種人數配每種角色組合：人數、陣營都對，發牌不多�
     const s = createGame(Array.from({ length: n }, (_, i) => 'p' + i), o);
     assert.deepEqual(Object.values(s.roles).sort(), [...list].sort());
   }
+});
+
+test('天黑請閉眼：招呼只有互相看得到的壞人能打、收得到；可以關掉', () => {
+  const o = { percival: true, morgana: true, mordred: true, oberon: true };
+  let s = all(createGame(ids(10), o, rngOf(5)), () => ({ type: 'ready' }));
+  assert.equal(s.phase, 'night');
+  const [a, m, ob, me] = ['assassin', 'morgana', 'oberon', 'merlin'].map((r) => by(s, r));
+  s = act(s, a, { type: 'wink', id: m });
+  for (const [x, y] of [[a, ob], [ob, a], [me, a], [a, me]]) assert.equal(act(s, x, { type: 'wink', id: y }), s);
+  assert.deepEqual(viewFor(s, m).winks, [a]);
+  for (const id of s.order) if (id !== m) assert.deepEqual(viewFor(s, id).winks, []);
+  s = advance(s);
+  assert.equal(s.phase, 'team');
+  assert.equal(viewFor(s, m).winks, undefined);
+  assert.equal(all(createGame(ids(5), { night: false }), () => ({ type: 'ready' })).phase, 'team');
 });

@@ -94,22 +94,23 @@ export class Particles {
 }
 
 export function makeSky() {
-  const u = { night: { value: 0 }, evil: { value: 0 }, time: { value: 0 } };
+  const u = { night: { value: 0 }, evil: { value: 0 }, dusk: { value: 0 }, time: { value: 0 } };
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(90, 32, 20), new THREE.ShaderMaterial({
     side: THREE.BackSide, depthWrite: false, fog: false, uniforms: u,
     vertexShader: 'varying vec3 d; void main(){ d=normalize(position); gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
-    fragmentShader: `varying vec3 d; uniform float night, evil, time;
+    fragmentShader: `varying vec3 d; uniform float night, evil, dusk, time;
       float h(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
       vec3 ramp(vec3 a, vec3 b, vec3 c, float y){ return y<.14 ? mix(a,b,smoothstep(-.3,.14,y)) : mix(b,c,smoothstep(.14,.75,y)); }
       void main(){
         vec3 n=normalize(d); float y=n.y;
         vec3 c=ramp(vec3(1.,.95,.86),vec3(.5,.82,1.),vec3(.16,.5,.95),y);
+        c=mix(c, ramp(vec3(1.,.78,.5),vec3(1.,.56,.5),vec3(.42,.36,.78),y), dusk);
         c=mix(c, ramp(vec3(.36,.34,.72),vec3(.12,.15,.45),vec3(.04,.05,.2),y), night);
         c=mix(c, ramp(vec3(.98,.45,.42),vec3(.46,.17,.45),vec3(.13,.05,.24),y), evil*.85);
         // 太陽與月亮
         vec3 sd=normalize(vec3(-.42,.36,-.83));
         float s=dot(n,sd);
-        vec3 orb=mix(vec3(1.,.93,.6),vec3(.93,.96,1.),night); orb=mix(orb,vec3(1.,.32,.3),evil);
+        vec3 orb=mix(mix(vec3(1.,.93,.6),vec3(1.,.62,.3),dusk),vec3(.93,.96,1.),night); orb=mix(orb,vec3(1.,.32,.3),evil);
         c+=orb*(pow(max(s,0.),60.)*.45+pow(max(s,0.),8.)*.12);
         c=mix(c,orb,smoothstep(.9945,.9955,s));
         // 星星
@@ -127,7 +128,7 @@ export function makeSky() {
   }));
   mesh.renderOrder = 10; // 最後才畫，被村莊擋住的天空就不用算
   mesh.frustumCulled = false;
-  return { mesh, set(n, e, t) { u.night.value = n; u.evil.value = e; u.time.value = t; } };
+  return { mesh, set(n, e, t, k = 0) { u.dusk.value = k; u.night.value = n; u.evil.value = e; u.time.value = t; } };
 }
 
 export function makeDragon() {

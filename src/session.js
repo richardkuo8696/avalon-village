@@ -36,6 +36,7 @@ export class Session {
     this.onEmote = () => {};
     this.onSignal = () => {};
     this.onChat = () => {};
+    this.onBugs = () => {};
   }
 
   static wasHost(code) { return !!recall(code)?.host; }
@@ -119,6 +120,7 @@ export class Session {
       }
     } else if (m.t === 'emote') this.onEmote(from, m);
     else if (m.t === 'chat') this.onChat(from, m.x);
+    else if (m.t === 'bugs') this.onBugs(from, m.n);
     else if (m.t === 'sig' && m.to === this.id) this.onSignal(from, m.d);
   }
 
@@ -156,6 +158,7 @@ export class Session {
   #flush() { if (this.hostId && !this.host && this.queue.length) this.net.private(this.hostId, { t: 'acts', q: this.queue }); }
 
   emote(e, to = null) { this.net.room({ t: 'emote', e, to }); }
+  bugs(n) { this.net.room({ t: 'bugs', n }); }
   chat(x) { this.net.room({ t: 'chat', x }); }
   signal(to, d) { this.net.room({ t: 'sig', to, d }); }
 

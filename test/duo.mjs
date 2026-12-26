@@ -59,6 +59,8 @@ async function play(p) {
       const hit = (s) => { const el = document.querySelector(s); if (!el || el.disabled) return null; el.click(); return s; };
       const done = hit('.role [data-act=ready]') ?? hit('[data-act=propose]') ?? hit('button.card.yes') ?? hit('button.card.sun') ?? hit('[data-act=sure]');
       if (done) return done;
+      const bug = document.querySelector('#night.shut .bug:not(.got)');
+      if (bug) { bug.dispatchEvent(new PointerEvent('pointerdown')); return 'bug'; }
       const t = [...document.querySelectorAll('.tag.pickable')];
       if (t.length) { t[Math.floor(Math.random() * t.length)].click(); return 'pick'; }
       return null;
@@ -74,6 +76,7 @@ console.log('兩邊都玩到結算', ended, `${Math.round((Date.now() - t0) / 10
 await click(a, '[data-act=again]');
 const again = ended && await b.page.waitForSelector('.lobby', { timeout: 15000 }).then(() => true, () => false);
 console.log('可以再玩一次', again);
+console.log('天黑時抓得到螢火蟲', a.seen.has('bug') || b.seen.has('bug'));
 console.log('錯誤', errors.length, errors.slice(0, 5).join('\n'));
 await Promise.all([a.browser.close(), b.browser.close()]);
 await site.close();

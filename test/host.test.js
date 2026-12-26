@@ -78,7 +78,7 @@ test('動作整批重送，不會漏也不會重複；被請離開的人不會�
   assert.equal(h.join('g4', { name: 'x', avatar: 1 }), false);
   h.apply('h', { type: 'start' });
   for (const id of h.game.order) h.apply(id, { type: 'ready' });
-  h.game = { ...h.game, leader: h.game.order.indexOf('g1') };
+  h.game = { ...h.game, phase: 'team', leader: h.game.order.indexOf('g1') };
   const [a, b] = h.game.order;
   const q = [{ t: 'act', seq: 1, a: { type: 'pick', id: a } }, { t: 'act', seq: 2, a: { type: 'pick', id: b } }];
   h.handle('g1', { t: 'acts', q });

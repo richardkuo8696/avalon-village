@@ -14,7 +14,19 @@ export const ROLES = {
 };
 export const isGood = (role) => ROLES[role].good;
 
-export const DEFAULT_OPTIONS = { percival: true, morgana: true, mordred: false, oberon: false, lady: false, lastHope: false };
+export const DEFAULT_OPTIONS = { percival: true, morgana: true, mordred: false, oberon: false, lady: false, lastHope: false, night: true };
+
+/** 天黑請閉眼的流程。只看場上有哪些角色（大家都知道的事），每個人聽到的都一樣。 */
+export function nightScript(roles) {
+  return [
+    { who: 'close', ms: 4200 },
+    { who: 'evil', ms: 8500 },
+    { who: 'merlin', ms: 8000 },
+    ...(roles.includes('percival') ? [{ who: 'percival', ms: 8000 }] : []),
+    { who: 'dawn', ms: 3000 },
+  ];
+}
+export const nightMs = (s) => nightScript(Object.values(s.roles)).reduce((n, x) => n + x.ms, 0);
 
 /** 第 4 個任務在 7 人以上需要兩張失敗才算失敗。 */
 export const failsNeeded = (n, quest) => (n >= 7 && quest === 3 ? 2 : 1);
@@ -53,6 +65,7 @@ export function createGame(playerIds, options = {}, rng = Math.random) {
     phase: 'reveal',
     step: 0, // 每次換階段就加一，讓過期的動作失效
     ready: [],
+    winks: [], // 夜裡壞人之間偷偷打的招呼 { by, to }
     leader,
     quest: 0,
     rejects: 0,
@@ -112,7 +125,11 @@ export function act(s, pid, a) {
     case 'ready': {
       if (s.phase !== 'reveal' || s.ready.includes(pid)) return s;
       const ready = [...s.ready, pid];
-      return ready.length === n ? goto(s, 'team', { ready }) : { ...s, ready };
+      return ready.length === n ? goto(s, s.options.night ? 'night' : 'team', { ready }) : { ...s, ready };
+    }
+    case 'wink': { // 只有互相看得到的壞人能打招呼
+      if (s.phase !== 'night' || isGood(s.roles[pid]) || sight(s, pid)[a.id] !== 'evil' || s.winks.length >= 60) return s;
+      return { ...s, winks: [...s.winks, { by: pid, to: a.id }] };
     }
     case 'pick': { // 隊長挑選中，大家都看得到
       if (s.phase !== 'team' || s.order[s.leader] !== pid || !s.order.includes(a.id)) return s;
@@ -158,6 +175,7 @@ export function act(s, pid, a) {
 /** 結果動畫播完後由房主推進。 */
 export function advance(s) {
   switch (s.phase) {
+    case 'night': return goto(s, 'team');
     case 'voteResult': {
       if (s.history.at(-1).approved) return goto(s, 'quest', { cards: {}, rejects: 0 });
       return s.rejects === 4 ? toFinale({ ...s, rejects: 5 }, 'rejects') : newRound(s, { rejects: s.rejects + 1 });
@@ -214,6 +232,7 @@ export function viewFor(s, pid) {
   if (s.roles[pid]) {
     v.role = s.roles[pid];
     v.sees = sight(s, pid);
+    if (s.phase === 'night') v.winks = (s.winks ?? []).filter((x) => x.to === pid).map((x) => x.by);
     v.myGuess = s.guesses[pid] ?? null;
     // 自己用湖中女神查過的結果，之後一直記得
     v.ladyKnown = Object.fromEntries((s.lady?.log ?? []).filter((x) => x.by === pid).map((x) => [x.id, x.good]));
