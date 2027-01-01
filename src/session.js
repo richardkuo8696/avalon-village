@@ -1,5 +1,5 @@
 // 把 Net 與 Host 接起來：對畫面來說，當房主和當客人用起來一模一樣。
-import { Net, newKeys, randomId } from './net.js';
+import { Net, newCode, newKeys, randomId } from './net.js';
 import { Host } from './host.js';
 
 const store = {
@@ -23,6 +23,19 @@ function remember(code, rec) {
   tabSet(key, rec.id);
 }
 
+/** 這個房號現在有沒有房主在。連不上轉送站時不等，照樣開房間。 */
+async function taken(code, keys) {
+  const net = new Net({ code, id: randomId(8), keys });
+  let found = false;
+  net.onRoom = (_, m) => { if (m.t === 'here' || (m.t === 'hi' && m.host)) found = true; };
+  const until = async (done, ms) => { for (const end = Date.now() + ms; !done() && Date.now() < end;) await new Promise((r) => setTimeout(r, 60)); };
+  await net.open();
+  await until(() => net.connected, 5000);
+  for (let i = 0; i < 3 && !found; i++) { net.room({ t: 'who' }); await until(() => found, 400); }
+  net.close();
+  return found;
+}
+
 export class Session {
   constructor({ code, asHost, id, name, avatar }) {
     Object.assign(this, { code, id, name, avatar, asHost });
@@ -39,6 +52,15 @@ export class Session {
     this.onBugs = () => {};
   }
 
+  /** 找一個沒有人在用的房號。轉送站不會檢查重複，所以先進去問一聲，有房主回答就換一個。 */
+  static async freeCode() {
+    const keys = await newKeys();
+    for (let tries = 0; tries < 8; tries++) {
+      const code = newCode();
+      if (!recall(code) && !(await taken(code, keys))) return code;
+    }
+    return newCode();
+  }
   static wasHost(code) { return !!recall(code)?.host; }
 
   async open() {
@@ -118,7 +140,8 @@ export class Session {
         remember(this.code, this.rec);
         if (first || !this.state) this.#hello();
       }
-    } else if (m.t === 'emote') this.onEmote(from, m);
+    } else if (m.t === 'who') { if (this.host) this.net.room({ t: 'here' }); }
+    else if (m.t === 'emote') this.onEmote(from, m);
     else if (m.t === 'chat') this.onChat(from, m.x);
     else if (m.t === 'bugs') this.onBugs(from, m.n);
     else if (m.t === 'sig' && m.to === this.id) this.onSignal(from, m.d);

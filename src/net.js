@@ -12,6 +12,9 @@ export const randomId = (len = 8) => {
   return Array.from(crypto.getRandomValues(new Uint8Array(len)), (b) => abc[b % abc.length]).join('');
 };
 
+/** 房號是 4 位數字，第一位不會是 0。 */
+export const newCode = () => String(crypto.getRandomValues(new Uint32Array(1))[0] % 9000 + 1000);
+
 /** 開發測試可用 ?broker=ws://localhost:port，只接受本機。 */
 function brokerList() {
   const b = new URLSearchParams(globalThis.location?.search ?? '').get('broker');

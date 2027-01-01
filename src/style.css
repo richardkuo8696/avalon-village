@@ -49,8 +49,8 @@ button:disabled { opacity: .55; cursor: default; }
 .picker { display: flex; align-items: center; gap: .9em; margin-top: auto; }
 .hero { width: 7.6em; height: 7.6em; border-radius: 50%; border: var(--line); border-width: 4px; background: var(--c); overflow: hidden; box-shadow: inset 0 0 0 .4em #fff8, 0 6px 0 var(--ink); }
 .hero img { width: 100%; height: 100%; object-fit: cover; }
-#name { width: 10.5em; text-align: center; font: inherit; font-size: max(16px, 1.2em); color: var(--ink); padding: .5em; border: var(--line); border-radius: 1em; background: #fff; }
-#name::placeholder { color: #7d7290; }
+#name, #code { width: 10.5em; text-align: center; font: inherit; font-size: max(16px, 1.2em); color: var(--ink); padding: .5em; border: var(--line); border-radius: 1em; background: #fff; }
+#name::placeholder, #code::placeholder { color: #7d7290; }
 .waiting { margin: auto; text-align: center; background: var(--paper); border: var(--line); border-radius: 2em; padding: 1.2em 2.2em; display: grid; justify-items: center; gap: .4em; font-size: 1.2em; box-shadow: 0 6px 0 var(--ink); }
 .waiting img { width: 6em; }
 .bob { animation: bob 1s ease-in-out infinite alternate; }
@@ -238,7 +238,7 @@ button:disabled { opacity: .55; cursor: default; }
   .ph-reveal .dock, .ph-voteResult .dock, .ph-ladyResult .dock, .ph-quest .dock { padding-bottom: 5.6em; }
 }
 @media (orientation: landscape) and (max-height: 520px) {
-  .home { display: grid; grid-template-columns: 1fr 1fr; align-content: center; justify-items: center; gap: .5em 1em; } .logo { grid-row: span 5; margin: auto; } .hero { width: 5.4em; height: 5.4em; } .picker { margin: 0; }
+  #ui.home { display: grid; grid-template-columns: 1fr 1fr; align-content: center; justify-items: center; gap: .5em 1em; } .logo { grid-row: span 5; margin: auto; } .hero { width: 5.4em; height: 5.4em; } .picker { margin: 0; }
   .card { width: 6em; padding: .3em; } .card svg { width: 2.6em; height: 2.6em; }
   .role { grid-template-columns: auto 1fr; width: min(36em, 92vw); } .role .art { grid-row: span 4; width: 11em; height: 70vh; }
   .stop { width: 3.1em; height: 3.1em; } .storms { position: absolute; left: calc(var(--l) + 1em); top: 1.2em; flex-direction: column; }

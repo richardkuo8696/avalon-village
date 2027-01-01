@@ -28,7 +28,7 @@ const btn = (act, inner, c = '', label = '', extra = '') => `<button data-act="$
 const world = new World($('world'));
 const me = local.get('avl-me', { name: '', avatar: Math.floor(Math.random() * 10) });
 let room = new URLSearchParams(location.hash.slice(1)).get('r');
-if (room && !/^[a-z2-9]{6,12}$/.test(room)) room = null;
+if (room && !/^\d{4}$/.test(room)) room = null;
 let session = null;
 let calls = null;
 let S = null; // 房主送來的最新狀態
@@ -67,6 +67,7 @@ function home() {
     <input id="name" maxlength="24" placeholder="你的名字" aria-label="你的名字" value="${esc(me.name)}" autocomplete="off" enterkeyhint="done">
     ${joining ? btn('enter', `${icon.play}<b>進村</b>`, 'big go') : `
       ${btn('create', `${icon.house}<b>開房間</b>`, 'big go')}
+      <input id="code" inputmode="numeric" maxlength="4" placeholder="輸入 4 位數房號" aria-label="4 位數房號" autocomplete="off">
       ${btn('solo', `${icon.robot}<b>自己練習</b>`, 'big calm')}`}
     <div class="corner">${btn('guide', icon.help, 'round', '怎麼玩')}</div>`;
 }
@@ -74,8 +75,8 @@ function home() {
 async function enter(asHost, solo = false) {
   me.name = clip($('name').value, 8) || '村民';
   local.set('avl-me', me);
-  room ??= randomId(8);
   ui.innerHTML = `<div class="waiting">${img('a' + me.avatar, 'bob')}<b>進村中</b></div>`;
+  room ??= solo ? randomId(8) : await Session.freeCode();
   history.replaceState(null, '', solo ? location.pathname + location.search : `#r=${room}`);
   session = new Session({ code: room, asHost, id: randomId(8), name: me.name, avatar: me.avatar });
   session.solo = solo;
@@ -104,7 +105,7 @@ async function enter(asHost, solo = false) {
   if (S) { refreshCalls(); render(); }
   keepAwake();
   if (solo) for (let i = 0; i < 4; i++) act({ type: 'bot' });
-  setTimeout(() => { if (!S && !amHost()) ui.innerHTML = `<div class="waiting">${img('a' + me.avatar, 'bob')}<b>等房主開門</b><small>請房主把遊戲畫面打開</small></div>`; }, 9000);
+  setTimeout(() => { if (!S && !amHost()) ui.innerHTML = `<div class="waiting">${img('a' + me.avatar, 'bob')}<b>等房主開門</b><small>房號 ${room}，請房主打開遊戲</small>${btn('back', `${icon.left}<b>回首頁</b>`, 'pill')}</div>`; }, 9000);
 }
 
 let lock;
@@ -831,6 +832,7 @@ const does = {
   create: () => { room = null; enter(true); },
   solo: () => { room = null; enter(true, true); },
   enter: () => enter(Session.wasHost(room)),
+  back: () => { history.replaceState(null, '', location.pathname + location.search); location.reload(); },
   guide: () => { page = 0; guide(); },
   page: (d) => { page += +d.d; guide(); },
   close, menu: menuSheet, setup: setupSheet, invite: inviteSheet, copy: shareLink, emotes: emoteSheet,
@@ -875,6 +877,13 @@ document.addEventListener('keydown', (e) => {
   if (e.target.id === 'name') { e.target.blur(); if (room) does.enter(); }
 });
 addEventListener('hashchange', () => { const r = new URLSearchParams(location.hash.slice(1)).get('r'); if (r && r !== room) location.reload(); });
+
+// 房號：只留數字，打滿 4 位就直接進去
+ui.addEventListener('input', (e) => {
+  if (e.target.id !== 'code') return;
+  e.target.value = e.target.value.replace(/\D/g, '').slice(0, 4);
+  if (e.target.value.length === 4) { room = e.target.value; does.enter(); }
+});
 
 // ---------- 啟動 ----------
 
